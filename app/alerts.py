@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
-from . import db
+from . import db, inventory
 
 log = logging.getLogger("granary.alerts")
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -125,15 +125,20 @@ def pending(c, s: dict, channel: str, today: date) -> list[dict]:
     sent = {(r["lot_id"], r["due_on"], r["threshold"])
             for r in c.execute("SELECT * FROM notified WHERE channel=?", (channel,))}
     out = []
-    for r in c.execute("""SELECT l.id, l.qty, l.due_on, p.name, p.brand, p.rotate_days, loc.name AS location
+    for r in c.execute(f"""SELECT l.id, l.qty, l.due_on, l.packed_on, {inventory.ENDS} AS ends_on,
+                          p.name, p.brand, p.category, p.rotate_days, loc.name AS location
                           FROM lots l JOIN products p ON p.id=l.product_id
                           LEFT JOIN locations loc ON loc.id=l.location_id
-                          WHERE l.qty>0 AND l.due_on IS NOT NULL ORDER BY l.due_on, p.name"""):
-        left = (date.fromisoformat(r["due_on"]) - today).days
-        crossed = [t for t in s["alert_days"] if left <= t]
-        if crossed and (r["id"], r["due_on"], min(crossed)) not in sent:
-            out.append({**dict(r), "left": left, "crossed": crossed})
-    return out
+                          WHERE l.qty>0 ORDER BY p.name"""):
+        for kind, on in inventory.warnings_for(r, s["food_warnings"]):
+            left = (date.fromisoformat(on) - today).days
+            crossed = [t for t in s["alert_days"] if left <= t]
+            if crossed and (r["id"], on, min(crossed)) not in sent:
+                out.append({**dict(r), "kind": kind, "due_on": on, "left": left, "crossed": crossed})
+    return sorted(out, key=lambda i: i["due_on"])
+
+
+HEADINGS = {"expires": "Expires", "shelf_life": "End of shelf life", "best_by": "Best by", "rotate": "Rotate"}
 
 
 def compose(items: list[dict]) -> tuple[str, str]:
@@ -141,15 +146,11 @@ def compose(items: list[dict]) -> tuple[str, str]:
         when = ("today" if i["left"] == 0 else f"in {i['left']} day{'s' * (i['left'] != 1)}" if i["left"] > 0
                 else f"{-i['left']} day{'s' * (i['left'] != -1)} ago")
         name = f"{i['brand']} {i['name']}".strip()
-        return f"- {round(i['qty'], 2):g} x {name}: {i['due_on']} ({when})" + (f", {i['location']}" if i["location"] else "")
-    use = [i for i in items if not i["rotate_days"]]
-    rotate = [i for i in items if i["rotate_days"]]
-    parts = []
-    if use:
-        parts.append("Use before the date:\n" + "\n".join(map(line, use)))
-    if rotate:
-        parts.append("Rotate:\n" + "\n".join(map(line, rotate)))
-    n = len(items)
+        return f"- {round(i['qty'], 2):g} x {name}: {i['due_on']} ({when})" + (f", {i['location']}" if i["location"] else "") \
+            + (f". Shelf life ends {i['ends_on']}" if i["kind"] == "best_by" and i["ends_on"] else "")
+    parts = [f"{title}:\n" + "\n".join(line(i) for i in items if i["kind"] == kind)
+             for kind, title in HEADINGS.items() if any(i["kind"] == kind for i in items)]
+    n = len({i["id"] for i in items})
     return f"Granary: {n} item{'s' * (n != 1)} to use or rotate", "\n\n".join(parts)
 
 

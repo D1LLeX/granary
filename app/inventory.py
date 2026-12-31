@@ -18,35 +18,88 @@ def _log(c, txn, action, product_id, lot_id, delta):
               (txn, action, product_id, lot_id, delta))
 
 
-def _put(c, product_id, location_id, due_on, qty) -> int:
-    """Add to the matching lot (same item, place and date), or start one."""
-    row = c.execute("SELECT id FROM lots WHERE product_id=? AND location_id IS ? AND due_on IS ? AND qty>0",
-                    (product_id, location_id, due_on)).fetchone()
+# When a lot's shelf life ends. Medicine goes by its expiration date, and rotated items by their rotation.
+ENDS = """CASE WHEN p.rotate_days IS NULL AND p.category IN ('food','other')
+          THEN date(l.packed_on, '+'||l.shelf_months||' months') END"""
+LAST = f"COALESCE({ENDS}, l.due_on)"  # the date that decides what to use first
+LOT_KEYS = ("due_on", "packaging", "packed_on", "shelf_months")
+
+
+def _put(c, product_id, location_id, qty, lot: dict) -> int:
+    """Add to the matching lot (same item, place, dates and packaging), or start one."""
+    values = [product_id, location_id, *(lot[k] for k in LOT_KEYS)]
+    row = c.execute("SELECT id FROM lots WHERE product_id=? AND location_id IS ? AND "
+                    + " AND ".join(f"{k} IS ?" for k in LOT_KEYS) + " AND qty>0", values).fetchone()
     if row:
         c.execute("UPDATE lots SET qty=qty+? WHERE id=?", (qty, row["id"]))
         return row["id"]
-    return c.execute("INSERT INTO lots(product_id,location_id,due_on,qty) VALUES (?,?,?,?)",
-                     (product_id, location_id, due_on, qty)).lastrowid
+    return c.execute(f"INSERT INTO lots(product_id,location_id,{','.join(LOT_KEYS)},qty) VALUES (?,?,?,?,?,?,?)",
+                     [*values, qty]).lastrowid
 
 
-def default_due(product) -> str | None:
-    days = product["rotate_days"] or product["shelf_days"]
-    return (date.today() + timedelta(days=days)).isoformat() if days else None
+def _dates(c, lot_id) -> dict:
+    return dict(c.execute(f"""SELECT l.due_on, l.packaging, l.shelf_months, {ENDS} AS ends_on
+                              FROM lots l JOIN products p ON p.id=l.product_id WHERE l.id=?""", (lot_id,)).fetchone())
 
 
-def check_in(c, product, qty, location_id=None, due_on=None) -> dict:
-    due_on = due_on or default_due(product)
+def has_shelf_life(product) -> bool:
+    return product["category"] in ("food", "other") and not product["rotate_days"]
+
+
+def usual(product) -> dict:
+    keep = has_shelf_life(product)
+    return {"packaging": product["packaging"] if keep else "", "shelf_months": product["shelf_months"] if keep else None}
+
+
+def default_due(c, product) -> str | None:
+    if product["rotate_days"]:
+        return (date.today() + timedelta(days=product["rotate_days"])).isoformat()
+    if product["category"] == "medicine" and product["shelf_months"]:
+        return c.execute("SELECT date('now','localtime',?)", (f"+{product['shelf_months']} months",)).fetchone()[0]
+    return None
+
+
+def check_in(c, product, qty, location_id=None, due_on=None, chosen=None) -> dict:
+    """`chosen` overrides the item's usual packaging and shelf life."""
+    lot = {"due_on": due_on or default_due(c, product), **usual(product), **(chosen or {})}
+    lot["packed_on"] = date.today().isoformat() if lot["shelf_months"] else None
     txn = uuid.uuid4().hex
-    lot = _put(c, product["id"], location_id, due_on, qty)
-    _log(c, txn, "in", product["id"], lot, qty)
-    return {"txn": txn, "due_on": due_on, "qty": qty}
+    id_ = _put(c, product["id"], location_id, qty, lot)
+    _log(c, txn, "in", product["id"], id_, qty)
+    return {"txn": txn, "qty": qty, **_dates(c, id_)}
+
+
+def follow_usual(c, old, new):
+    """After an item's usual packaging or shelf life is edited, update the lots that still had the old one."""
+    if not has_shelf_life(new):
+        return
+    was, now = usual(old), usual(new)
+    if was["packaging"] != now["packaging"]:
+        c.execute("UPDATE lots SET packaging=? WHERE product_id=? AND packaging=?", (now["packaging"], new["id"], was["packaging"]))
+    if was["shelf_months"] != now["shelf_months"]:
+        c.execute("""UPDATE lots SET shelf_months=?1, packed_on=CASE WHEN ?1 IS NULL THEN NULL ELSE COALESCE(packed_on, added_on) END
+                     WHERE product_id=?2 AND shelf_months IS ?3""", (now["shelf_months"], new["id"], was["shelf_months"]))
+
+
+def warnings_for(lot, which: str) -> list[tuple[str, str]]:
+    """The (kind, date) pairs to warn about. `which` only matters when a lot has both dates."""
+    due, ends = lot["due_on"], lot["ends_on"]
+    if lot["rotate_days"] or lot["category"] == "medicine" or not ends:
+        kind = "rotate" if lot["rotate_days"] else "expires" if lot["category"] == "medicine" else "best_by"
+        return [(kind, due)] if due else []
+    if not due:
+        return [("shelf_life", ends)]
+    # Skip a best by date that had already passed when the item was packed away.
+    best = which != "shelf_life" and due >= lot["packed_on"] and (due != ends or which == "best_by")
+    return [("best_by", due)] * best + [("shelf_life", ends)] * (which != "best_by" or not best)
 
 
 def check_out(c, product, qty) -> dict:
-    """Take from the soonest-due lots first, and say which ones to grab."""
+    """Take first from the lots that run out of time soonest, and say which ones to grab."""
     lots = c.execute(
-        """SELECT l.*, loc.name AS location FROM lots l LEFT JOIN locations loc ON loc.id=l.location_id
-           WHERE product_id=? AND qty>0 ORDER BY due_on IS NULL, due_on, l.id""", (product["id"],)).fetchall()
+        f"""SELECT l.*, {ENDS} AS ends_on, loc.name AS location FROM lots l JOIN products p ON p.id=l.product_id
+            LEFT JOIN locations loc ON loc.id=l.location_id
+            WHERE product_id=? AND qty>0 ORDER BY {LAST} IS NULL, {LAST}, l.due_on IS NULL, l.due_on, l.id""", (product["id"],)).fetchall()
     have = sum(l["qty"] for l in lots)
     if have <= 0:
         raise StockError("None in stock")
@@ -61,7 +114,7 @@ def check_out(c, product, qty) -> dict:
             n = lot["qty"]  # don't leave a crumb behind from rounding
         c.execute("UPDATE lots SET qty=qty-? WHERE id=?", (n, lot["id"]))
         _log(c, txn, "out", product["id"], lot["id"], -n)
-        taken.append({"qty": n, "due_on": lot["due_on"], "location": lot["location"]})
+        taken.append({"qty": n, **{k: lot[k] for k in ("due_on", "ends_on", "packaging", "location")}})
         left -= n
     return {"txn": txn, "taken": taken, "qty": qty}
 
@@ -80,19 +133,22 @@ def undo(c, txn) -> int:
     return events[0]["product_id"]
 
 
-def redate(c, txn, due_on) -> dict:
-    """Change the date on just the units from one check-in, not the whole lot."""
+def revise(c, txn, changes: dict) -> dict:
+    """Change the date, packaging or shelf life of just the units from one check-in, not the whole lot."""
     e = c.execute("SELECT * FROM events WHERE txn=? AND undone=0 AND action='in'", (txn,)).fetchone()
     if not e:
         raise StockError("That check-in was undone")
-    lot = c.execute("SELECT * FROM lots WHERE id=?", (e["lot_id"],)).fetchone()
-    if lot["due_on"] != due_on:
+    lot = dict(c.execute("SELECT * FROM lots WHERE id=?", (e["lot_id"],)).fetchone())
+    new = {**{k: lot[k] for k in LOT_KEYS}, **changes}
+    new["packed_on"] = (new["packed_on"] or date.today().isoformat()) if new["shelf_months"] else None
+    id_ = lot["id"]
+    if any(lot[k] != new[k] for k in LOT_KEYS):
         if lot["qty"] < e["delta"] - 1e-9:
             raise StockError("Some of these have already been checked out")
-        c.execute("UPDATE lots SET qty=max(0,qty-?) WHERE id=?", (e["delta"], lot["id"]))
-        new = _put(c, lot["product_id"], lot["location_id"], due_on, e["delta"])
-        c.execute("UPDATE events SET lot_id=? WHERE id=?", (new, e["id"]))
-    return {"txn": txn, "due_on": due_on, "qty": e["delta"]}
+        c.execute("UPDATE lots SET qty=max(0,qty-?) WHERE id=?", (e["delta"], id_))
+        id_ = _put(c, lot["product_id"], lot["location_id"], e["delta"], new)
+        c.execute("UPDATE events SET lot_id=? WHERE id=?", (id_, e["id"]))
+    return {"txn": txn, "qty": e["delta"], **_dates(c, id_)}
 
 
 def adjust(c, lot, qty):
@@ -105,7 +161,7 @@ def summary(c) -> dict:
     s = get_settings(c)
     today = date.today()
     rows = c.execute(
-        """SELECT l.id, l.qty, l.due_on, loc.name AS location, p.id AS product_id, p.name, p.brand, p.category,
+        f"""SELECT l.id, l.qty, l.due_on, l.packed_on, {ENDS} AS ends_on, loc.name AS location, p.id AS product_id, p.name, p.brand, p.category,
                   p.servings, p.kcal, p.protein, p.carbs, p.fat, p.gallons, p.rounds, p.caliber, p.rotate_days
            FROM lots l JOIN products p ON p.id=l.product_id LEFT JOIN locations loc ON loc.id=l.location_id
            WHERE l.qty>0""").fetchall()
@@ -115,7 +171,7 @@ def summary(c) -> dict:
     counts = dict(food=0, water=0, medicine=0, ammo=0, other=0)
     for r in rows:
         counts[r["category"]] += r["qty"]
-        past = bool(r["due_on"]) and r["due_on"] < today.isoformat()
+        past = (r["ends_on"] or r["due_on"] or "9999") < today.isoformat()
         servings = r["qty"] * (r["servings"] or 0)
         for k in ("kcal", "protein", "carbs", "fat"):
             food[k] += servings * (r[k] or 0)
@@ -129,12 +185,14 @@ def summary(c) -> dict:
                    "water": not r["gallons"], "ammo": not r["rounds"]}
         if missing.get(r["category"]):
             incomplete[r["product_id"]] = {"id": r["product_id"], "name": r["name"], "category": r["category"]}
-        if r["due_on"]:
-            left = (date.fromisoformat(r["due_on"]) - today).days
+        for kind, on in warnings_for(r, s["food_warnings"]):
+            left = (date.fromisoformat(on) - today).days
+            if kind == "best_by" and left < 0 and r["ends_on"]:
+                continue  # still within its shelf life
             if left <= max(s["alert_days"], default=30):
                 due.append({"lot_id": r["id"], "product_id": r["product_id"], "name": r["name"], "brand": r["brand"],
-                            "qty": r["qty"], "due_on": r["due_on"], "days_left": left, "location": r["location"],
-                            "rotate": bool(r["rotate_days"])})
+                            "qty": r["qty"], "kind": kind, "due_on": on, "days_left": left, "location": r["location"],
+                            "ends_on": r["ends_on"]})
     people = sum(g["count"] for g in s["household"])
     daily = sum(g["count"] * g["kcal"] for g in s["household"])
     food["daily_kcal"] = daily

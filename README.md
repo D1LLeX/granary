@@ -34,7 +34,8 @@ curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | su
 - **Use part of a package.** Take a cup of rice out of a 5 lb bag, by cups, servings, weight, gallons or rounds. Pick items from a list if there's no barcode handy.
 - **Shopping list.** Set minimums for items and goals such as 90 days of food, and see what's still needed. Print it or send it to yourself.
 - **Nightly backups** you can restore from the screen.
-- **Uses the oldest first.** Checking out tells you which date to take, and from where.
+- **Best by date and shelf life.** Rice in Mylar with an O2 absorber outlasts its best by date by many years. Record the packaging and an approximate shelf life for each batch, and get warned about either date or both. The shelf life is your estimate; Granary doesn't judge whether food is safe.
+- **Uses up first what runs out of time first.** Checking out tells you which one to take, and from where.
 - **Prints barcode and QR labels** for things without one, such as buckets of rice or water jugs.
 - **Cases:** one barcode can count as 12 cans.
 - **Hands-free cards:** print the "Check in", "Check out" and "Undo" cards from Settings and scan them to switch modes.

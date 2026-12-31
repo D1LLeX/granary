@@ -9,7 +9,10 @@ Nightly backups with restore, rotation schedules for any item, storage goals and
 ## Done: 0.3
 Checking out part of a package, choosing from a list, and bulk items that ask how much was used.
 
-## Next: wall kiosk (0.4)
+## Done: 0.4
+Best by date, packaging and approximate shelf life for each batch, with warnings for both dates.
+
+## Next: wall kiosk (0.5)
 The screens are already sized for touch. Still to do:
 - A script that sets up Raspberry Pi OS to start straight into Granary full screen.
 - On-screen keyboard, and dimming the screen when idle.

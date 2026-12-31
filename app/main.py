@@ -84,6 +84,10 @@ Amount = Annotated[float, Field(ge=0, le=1e7, allow_inf_nan=False)]
 Days = Annotated[int, Field(gt=0, le=36500)]
 
 
+Packaging = Literal["", "original", "mylar", "mylar_o2", "vacuum", "can", "other"]
+Months = Annotated[int, Field(gt=0, le=1200)]
+
+
 class ProductIn(BaseModel):
     name: Name
     brand: Text = ""
@@ -100,7 +104,8 @@ class ProductIn(BaseModel):
     bulk: bool = False
     rounds: Annotated[int, Field(ge=0, le=10**7)] | None = None
     caliber: Text = ""
-    shelf_days: Days | None = None
+    packaging: Packaging = ""
+    shelf_months: Months | None = None
     rotate_days: Days | None = None
     min_qty: Amount | None = None
     notes: Text = ""
@@ -116,6 +121,8 @@ class ScanIn(BaseModel):
     qty: Qty = 1
     location_id: int | None = None
     due_on: date | None = None
+    packaging: Packaging = ""           # these two override the item's usual ones only if sent
+    shelf_months: Months | None = None
 
 
 class UseIn(BaseModel):
@@ -128,14 +135,19 @@ class CodeIn(BaseModel):
     qty: Qty = 1
 
 
-class DateIn(BaseModel):
-    due_on: date | None
+class ReviseIn(BaseModel):  # only what is sent gets changed
+    due_on: date | None = None
+    packaging: Packaging = ""
+    shelf_months: Months | None = None
 
 
 class LotIn(BaseModel):
     qty: Amount
     due_on: date | None
     location_id: int | None
+    packaging: Packaging = ""           # these three stay as they are unless sent
+    shelf_months: Months | None = None
+    packed_on: date | None = None
 
 
 class LocationIn(BaseModel):
@@ -155,6 +167,7 @@ class SettingsIn(BaseModel):
     goal_water_days: Annotated[int, Field(ge=0, le=36500)] | None = None
     alert_days: Annotated[list[Annotated[int, Field(ge=0, le=3650)]], Field(min_length=1, max_length=10)] | None = None
     alert_time: Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] | None = None
+    food_warnings: Literal["both", "best_by", "shelf_life"] | None = None
     online_lookup: bool | None = None
     ntfy_url: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^https?://\S+$")] | None = None
     ntfy_topic: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[-_A-Za-z0-9]{0,64}$")] | None = None
@@ -219,9 +232,10 @@ def product_view(c, id_) -> dict:
     p = dict(get_or_404(c, "products", id_))
     p["codes"] = [dict(r) for r in c.execute("SELECT code, qty FROM codes WHERE product_id=? ORDER BY code", (id_,))]
     p["lots"] = [dict(r) for r in c.execute(
-        """SELECT l.id, l.qty, l.due_on, l.added_on, l.location_id, loc.name AS location FROM lots l
+        f"""SELECT l.id, l.qty, l.packaging, l.packed_on, l.shelf_months, {inventory.ENDS} AS ends_on,
+            l.due_on, l.added_on, l.location_id, loc.name AS location FROM lots l JOIN products p ON p.id=l.product_id
            LEFT JOIN locations loc ON loc.id=l.location_id
-           WHERE product_id=? AND qty>0 ORDER BY due_on IS NULL, due_on""", (id_,))]
+           WHERE product_id=? AND qty>0 ORDER BY {inventory.LAST} IS NULL, {inventory.LAST}, l.due_on""", (id_,))]
     p["qty"] = sum(l["qty"] for l in p["lots"])
     p["units"] = units.per_package(p)
     return p
@@ -280,7 +294,8 @@ def scan(body: ScanIn):
         qty = body.qty * hit["qty"]
         if body.mode == "in":
             due = body.due_on.isoformat() if body.due_on else parsed.due_on
-            result = inventory.check_in(c, product, qty, body.location_id, due)
+            result = inventory.check_in(c, product, qty, body.location_id, due,
+                                        body.model_dump(include={"packaging", "shelf_months"} & body.model_fields_set))
         elif product["bulk"]:
             view = product_view(c, product["id"])
             if not view["qty"]:
@@ -313,16 +328,17 @@ def undo(txn: str):
 
 
 @app.post("/api/txns/{txn}/date")
-def redate(txn: str, body: DateIn):
+def revise(txn: str, body: ReviseIn):
     with db.connect() as c:
-        return inventory.redate(c, txn, body.due_on.isoformat() if body.due_on else None)
+        return inventory.revise(c, txn, body.model_dump(mode="json", exclude_unset=True))
 
 
 @app.get("/api/products")
 def products():
     with db.connect() as c:
         return [dict(r) for r in c.execute(
-            """SELECT p.*, COALESCE(SUM(l.qty),0) AS qty, MIN(CASE WHEN l.qty>0 THEN l.due_on END) AS next_due
+            f"""SELECT p.*, COALESCE(SUM(l.qty),0) AS qty, MIN(CASE WHEN l.qty>0 THEN {inventory.LAST} END) AS next_due,
+                      {inventory.ENDS} IS NOT NULL AS next_is_shelf_life  -- SQLite takes this from the MIN row
                FROM products p LEFT JOIN lots l ON l.product_id=p.id GROUP BY p.id ORDER BY p.name COLLATE NOCASE""")]
 
 
@@ -343,9 +359,10 @@ def read_product(id_: int):
 @app.put("/api/products/{id_}")
 def update_product(id_: int, body: ProductIn):
     with db.connect() as c:
-        get_or_404(c, "products", id_)
+        old = get_or_404(c, "products", id_)
         data = product_values(body)
         c.execute(f"UPDATE products SET {','.join(f'{k}=?' for k in data)} WHERE id=?", [*data.values(), id_])
+        inventory.follow_usual(c, old, {**data, "id": id_})
         return product_view(c, id_)
 
 
@@ -370,8 +387,10 @@ def update_lot(id_: int, body: LotIn):
         if body.location_id is not None:
             get_or_404(c, "locations", body.location_id)
         inventory.adjust(c, lot, body.qty)
-        c.execute("UPDATE lots SET due_on=?, location_id=? WHERE id=?",
-                  (body.due_on.isoformat() if body.due_on else None, body.location_id, id_))
+        new = {**dict(lot), **body.model_dump(mode="json", exclude_unset=True)}
+        new["packed_on"] = (new["packed_on"] or lot["added_on"]) if new["shelf_months"] else None
+        c.execute("UPDATE lots SET location_id=:location_id, due_on=:due_on, packaging=:packaging, packed_on=:packed_on, "
+                  "shelf_months=:shelf_months WHERE id=:id", new)
         return product_view(c, lot["product_id"])
 
 
@@ -526,16 +545,16 @@ def download_backup():
 def export():
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["name", "brand", "category", "size", "qty", "due_on", "location", "servings_per_unit", "kcal_per_serving",
+    w.writerow(["name", "brand", "category", "size", "qty", "due_on", "packaging", "shelf_life_ends", "location", "servings_per_unit", "kcal_per_serving",
                 "protein_g", "carbs_g", "fat_g", "gallons_per_unit", "rounds_per_unit", "caliber", "notes"])
 
     def safe(v):  # stop spreadsheets running text that looks like a formula
         return "'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" and v else v
     with db.connect() as c:
-        for r in c.execute("""SELECT p.name,p.brand,p.category,p.size,l.qty,l.due_on,loc.name,p.servings,p.kcal,p.protein,
+        for r in c.execute(f"""SELECT p.name,p.brand,p.category,p.size,l.qty,l.due_on,l.packaging,{inventory.ENDS},loc.name,p.servings,p.kcal,p.protein,
                               p.carbs,p.fat,p.gallons,p.rounds,p.caliber,p.notes FROM lots l
                               JOIN products p ON p.id=l.product_id LEFT JOIN locations loc ON loc.id=l.location_id
-                              WHERE l.qty>0 ORDER BY p.category,p.name,l.due_on"""):
+                              WHERE l.qty>0 ORDER BY p.category,p.name,{inventory.LAST}"""):
             w.writerow([safe(v) for v in r])
     return Response(out.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="granary-{date.today()}.csv"'})

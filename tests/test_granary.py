@@ -465,10 +465,17 @@ def test_cups(text, want):
     assert units.cups(text) == want
 
 
+def old_schema():
+    """The tables as they were in 0.3."""
+    s = db.SCHEMA.replace("shelf_months INTEGER,                                          -- copied", "shelf_days INTEGER, -- copied")
+    s = s.replace("packed_on TEXT, shelf_months INTEGER, ", "")
+    return "\n".join(l for l in s.splitlines() if not l.strip().startswith("packaging TEXT"))
+
+
 def test_upgrade_from_first_schema(tmp_path, monkeypatch):
     import sqlite3
     monkeypatch.setenv("GRANARY_DB", str(tmp_path / "old.db"))
-    old = db.SCHEMA.replace("net_g REAL, serving_cups REAL,", "").replace("bulk INTEGER NOT NULL DEFAULT 0,", "")
+    old = old_schema().replace("net_g REAL, serving_cups REAL,", "").replace("bulk INTEGER NOT NULL DEFAULT 0,", "")
     c = sqlite3.connect(tmp_path / "old.db")
     c.executescript(old + "PRAGMA user_version=1; INSERT INTO products(name,category,size) VALUES ('Rice','food','5 lb');")
     assert "net_g" not in [r[1] for r in c.execute("PRAGMA table_info(products)")]
@@ -478,4 +485,135 @@ def test_upgrade_from_first_schema(tmp_path, monkeypatch):
     with db.connect() as c:
         row = c.execute("SELECT * FROM products").fetchone()
         assert row["net_g"] == 2268 and row["bulk"] == 0 and row["serving_cups"] is None
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+
+
+# --- best by and shelf life ---
+
+def months(n, start=None):
+    with db.connect() as c:
+        return c.execute("SELECT date(?, ?)", (start or date.today().isoformat(), f"+{n} months")).fetchone()[0]
+
+
+def food(api, **kw):
+    p = api.post("/api/products", json={**RICE, **kw}).json()
+    return p, p["codes"][0]["code"]
+
+
+def test_best_by_and_shelf_life_are_separate(api):
+    p, code = food(api, packaging="mylar_o2", shelf_months=300)
+    r = scan(api, code, due_on=day(20))
+    assert (r["due_on"], r["packaging"], r["ends_on"]) == (day(20), "mylar_o2", months(300))
+    r = scan(api, code)
+    assert r["due_on"] is None and r["ends_on"] == months(300)  # no made-up best by date
+    r = scan(api, code, packaging="original", shelf_months=None)
+    assert r["packaging"] == "original" and r["ends_on"] is None
+    assert len(r["product"]["lots"]) == 3
+    csv = api.get("/api/export.csv").text
+    assert "shelf_life_ends" in csv and months(300) in csv
+
+
+def test_past_best_by_but_within_shelf_life(api):
+    p, code = food(api, shelf_months=300)
+    lot = scan(api, code, due_on=day(5))["product"]["lots"][0]
+    base = {"qty": 1, "location_id": None}
+    s = api.get("/api/summary").json()
+    assert [(d["kind"], d["due_on"]) for d in s["due"]] == [("best_by", day(5))]
+    api.put(f"/api/lots/{lot['id']}", json={**base, "due_on": day(-5), "packed_on": day(-100)})
+    s = api.get("/api/summary").json()
+    assert s["due"] == [] and s["food"]["kcal_past_due"] == 0
+    api.put(f"/api/lots/{lot['id']}", json={**base, "due_on": day(-5), "packed_on": day(-100), "shelf_months": 1})
+    s = api.get("/api/summary").json()
+    assert [d["kind"] for d in s["due"]] == ["shelf_life"] and s["food"]["kcal_past_due"] == 8000
+    r = api.put(f"/api/lots/{lot['id']}", json={**base, "due_on": day(-5), "shelf_months": None}).json()
+    assert r["lots"][0]["packed_on"] is None
+    assert [d["kind"] for d in api.get("/api/summary").json()["due"]] == ["best_by"]
+
+
+def test_uses_what_runs_out_of_time_first(api):
+    p, code = food(api)
+    scan(api, code, due_on=day(100), packaging="mylar_o2", shelf_months=300)
+    scan(api, code, due_on=day(400), packaging="original")
+    t = scan(api, code, mode="out")["taken"][0]
+    assert t["packaging"] == "original" and t["ends_on"] is None
+    row = api.get("/api/products").json()[0]
+    assert row["next_due"] == months(300) and row["next_is_shelf_life"] == 1
+
+
+def test_revising_one_check_in(api):
+    p, code = food(api)
+    scan(api, code)
+    r = scan(api, code)
+    url = f"/api/txns/{r['txn']}/date"
+    api.post(url, json={"packaging": "mylar"})
+    api.post(url, json={"shelf_months": 120})
+    r = api.post(url, json={"due_on": day(9)}).json()
+    assert (r["packaging"], r["shelf_months"], r["due_on"], r["ends_on"]) == ("mylar", 120, day(9), months(120))
+    lots = api.get(f"/api/products/{p['id']}").json()["lots"]
+    assert [(l["qty"], l["packaging"]) for l in lots] == [(1, "mylar"), (1, "")]
+    assert api.post(url, json={"packaging": "sock"}).status_code == 422
+
+
+def test_editing_the_item_updates_stock_that_had_the_old_setting(api):
+    p, code = food(api)
+    scan(api, code)
+    scan(api, code, packaging="mylar_o2", shelf_months=300)
+    lots = api.put(f"/api/products/{p['id']}", json={**RICE, "packaging": "original", "shelf_months": 24}).json()["lots"]
+    assert [(l["packaging"], l["ends_on"]) for l in lots] == [("original", months(24)), ("mylar_o2", months(300))]
+    lots = api.put(f"/api/products/{p['id']}", json=RICE).json()["lots"]
+    assert [(l["packaging"], l["ends_on"]) for l in lots] == [("mylar_o2", months(300)), ("", None)]
+
+
+def test_medicine_goes_by_expiration(api):
+    p = api.post("/api/products", json={"name": "Aspirin", "category": "medicine", "shelf_months": 24}).json()
+    r = scan(api, p["codes"][0]["code"])
+    assert r["due_on"] == months(24) and r["ends_on"] is None
+    scan(api, p["codes"][0]["code"], due_on=day(-1))
+    assert [d["kind"] for d in api.get("/api/summary").json()["due"]] == ["expires"]
+
+
+def test_rotated_items_ignore_shelf_life(api):
+    p = api.post("/api/products", json={"name": "Gas", "category": "other", "rotate_days": 90, "shelf_months": 1, "packaging": "can"}).json()
+    r = scan(api, p["codes"][0]["code"])
+    assert r["due_on"] == day(90) and r["ends_on"] is None
+
+
+@pytest.mark.parametrize("which,want", [("both", ["Best by", "End of shelf life"]), ("best_by", ["Best by"]), ("shelf_life", ["End of shelf life"])])
+def test_warnings_for_each_date(api, monkeypatch, which, want):
+    sent = []
+    monkeypatch.setitem(alerts.SENDERS, "ntfy", lambda s, title, text: sent.append(text))
+    api.put("/api/settings", json={"ntfy_topic": "t", "food_warnings": which})
+    p, code = food(api, shelf_months=12)
+    scan(api, code, due_on=day(100))
+    for n in range(0, 400):
+        alerts.run(date.today() + timedelta(days=n))
+    assert len(sent) == 4 * len(want)  # 60, 30, 7 and 0 days before each date
+    assert list(dict.fromkeys(t.split(":")[0] for t in sent)) == want
+    if which != "shelf_life":
+        assert f"Shelf life ends {months(12)}" in sent[0]
+
+
+def test_lots_with_one_date_always_warn(api):
+    p, code = food(api)
+    for which, kw in (("shelf_life", {"due_on": day(3)}), ("best_by", {"shelf_months": 1})):
+        api.put("/api/settings", json={"food_warnings": which, "alert_days": [60]})
+        r = scan(api, code, **kw)
+        assert len(api.get("/api/summary").json()["due"]) == 1
+        api.post(f"/api/txns/{r['txn']}/undo")
+
+
+def test_upgrade_turns_estimated_dates_into_shelf_life(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setenv("GRANARY_DB", str(tmp_path / "old.db"))
+    c = sqlite3.connect(tmp_path / "old.db")
+    c.executescript(old_schema() + """PRAGMA user_version=2;
+        INSERT INTO products(id,name,category,shelf_days,rotate_days) VALUES (1,'PB','food',730,NULL),(2,'Pills','medicine',730,NULL),(3,'Gas','other',90,90);
+        INSERT INTO lots(product_id,qty,due_on,added_on) VALUES (1,2,'2028-12-29','2026-12-30'),(1,1,'2028-03-31','2026-12-30'),
+          (2,1,'2028-12-29','2026-12-30'),(3,1,'2027-03-30','2026-12-30');""")
+    c.close()
+    db.init()
+    db.init()
+    with db.connect() as c:
+        assert [tuple(r) for r in c.execute("SELECT due_on, packed_on, shelf_months FROM lots ORDER BY id")] == [
+            (None, "2026-12-30", 24), ("2028-03-31", None, None), ("2028-12-29", None, None), ("2027-03-30", None, None)]
+        assert [r[0] for r in c.execute("SELECT shelf_months FROM products ORDER BY id")] == [24, 24, 3]

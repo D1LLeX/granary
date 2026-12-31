@@ -19,6 +19,13 @@ const field = (label, input, cls = "") => h("label", { class: cls }, label, inpu
 const num = (n, d = 0) => (n ?? 0).toLocaleString(undefined, { maximumFractionDigits: d });
 const showDate = (iso) => iso ? new Date(iso + "T00:00").toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "No date";
 const CATS = { food: "Food", water: "Water", medicine: "Medicine", ammo: "Ammunition", other: "Other" };
+const PACKAGING = { "": "Not set", original: "Original packaging", mylar: "Mylar", mylar_o2: "Mylar with O2 absorber", vacuum: "Vacuum sealed", can: "Sealed can", other: "Other airtight container" };
+const hasShelfLife = (p) => ["food", "other"].includes(p.category) && !p.rotate_days;
+const dateName = (p) => p.rotate_days ? "Rotate by" : p.category === "medicine" ? "Expires" : "Best by";
+const years = (months) => months ? Math.round(months / 12 * 100) / 100 : null;
+const months = (y) => Number(y) > 0 ? Math.max(1, Math.round(Number(y) * 12)) : null;
+const nextDate = (p) => p.next_due ? (p.next_is_shelf_life ? "Good to " : "") + showDate(p.next_due) : "";
+const packSelect = (value) => h("select", {}, Object.entries(PACKAGING).map(([k, t]) => h("option", { value: k, selected: k === (value ?? "") }, t)));
 
 // "2.92 (about 146 servings)" once a package has been opened.
 function stockText(p) {
@@ -95,11 +102,11 @@ async function home() {
         f.days >= 1 && h("small", { class: "dim" }, ` (${num(f[k] / f.days)} g a day)`))),
       Object.entries(s.ammo).map(([cal, n]) => h("div", {}, h("b", {}, num(n)), cal + " rounds")),
       s.counts.medicine > 0 && h("div", {}, h("b", {}, num(s.counts.medicine)), "Medicines")),
-      f.kcal_past_due > 0 && h("p", { class: "soon" }, `${num(f.kcal_past_due)} kcal of the food total is past its date.`)),
+      f.kcal_past_due > 0 && h("p", { class: "soon" }, `${num(f.kcal_past_due)} kcal of the food total is past its shelf life, or past its best by date with no shelf life set.`)),
     h("div", { class: "panel" }, h("h2", {}, "Use or rotate soon"),
       s.due.length ? h("ul", { class: "list" }, s.due.map((d) => {
-        const [cls, text] = dueText(d);
-        return row(d.product_id, `${num(d.qty, 2)} × ${d.name}`, [d.rotate ? "Rotate" : "Use", "by", showDate(d.due_on), d.location && `· ${d.location}`].filter(Boolean).join(" "), text, cls);
+        const [urgent, text] = dueText(d), cls = d.kind === "best_by" && d.ends_on ? "soon" : urgent;
+        return row(d.product_id, `${num(d.qty, 2)} × ${d.name}`, [{ rotate: "Rotate by", expires: "Expires", best_by: "Best by", shelf_life: "Shelf life ends" }[d.kind], showDate(d.due_on), d.kind === "best_by" && d.ends_on && `· good to ${showDate(d.ends_on)}`, d.location && `· ${d.location}`].filter(Boolean).join(" "), text, cls);
       })) : h("p", { class: "dim" }, "Nothing is coming due.")),
     s.low.length > 0 && h("div", { class: "panel" }, h("h2", {}, "Running low"), h("ul", { class: "list" },
       s.low.map((p) => row(p.id, p.name, `Keep at least ${num(p.min_qty, 1)}`, `${num(p.qty, 2)} left`, "soon"))), h("a", { class: "btn", href: "#shopping" }, "Shopping list")),
@@ -132,7 +139,7 @@ async function handleScan(code, extra) {
     if (place == null) await loadPlaces();  // first scan may come from another tab
     // Scanning another of the same item keeps the date just chosen for it.
     const same = mode === "in" && last?.status === "in" && last.code === code;
-    const r = await api("scan", "POST", { code, mode, location_id: place, due_on: same && last.dateChosen ? last.due_on : null, ...extra });
+    const r = await api("scan", "POST", { code, mode, location_id: place, due_on: same && last.dateChosen ? last.due_on : null, ...(same && { packaging: last.packaging, shelf_months: last.shelf_months }), ...extra });
     if (r.status === "control") {
       if (r.action !== "undo") { beep(true); return setMode(r.action); }
       if (!last?.txn) throw new Error("Nothing to undo");
@@ -154,8 +161,9 @@ async function undoLast() {
   last = { status: "undone", product: r.product };
   if (location.hash === "#scan") render(); else location.hash = "#scan";
 }
-async function setDate(due_on) {
-  Object.assign(last, await api(`txns/${last.txn}/date`, "POST", { due_on }), { dateChosen: true });
+const setDate = (due_on) => revise({ due_on });
+async function revise(changes) {
+  Object.assign(last, await api(`txns/${last.txn}/date`, "POST", changes), "due_on" in changes && { dateChosen: true });
   last.product = await api("products/" + last.product.id);
   render();
 }
@@ -181,6 +189,16 @@ function datePicker() {
   return box;
 }
 
+function shelfLife() {
+  const other = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", value: years(last.shelf_months) ?? "", onchange: guard((e) => revise({ shelf_months: months(e.target.value) })) });
+  return [h("h2", {}, "Packaging"), h("div", { class: "row" }, Object.entries(PACKAGING).slice(1).map(([k, t]) => btn(t, () => revise({ packaging: last.packaging === k ? "" : k }), "", { "aria-pressed": String(last.packaging === k) }))),
+    h("h2", {}, "Approximate shelf life ", h("span", { class: "soon" }, last.ends_on ? `Good to ${showDate(last.ends_on)}` : "Not set")),
+    h("div", { class: "row" }, [1, 2, 5, 10, 25].map((y) => btn(`${y} year${y > 1 ? "s" : ""}`, () => revise({ shelf_months: y * 12 }), "", { "aria-pressed": String(last.shelf_months === y * 12) })),
+      field("Years", other), last.shelf_months && btn("Not set", () => revise({ shelf_months: null })))];
+}
+const datedAs = (t) => [t.due_on ? "dated " : t.ends_on ? "good to " : "with ", h("b", {}, t.due_on || t.ends_on ? showDate(t.due_on ?? t.ends_on) : "no date"),
+  t.due_on && t.ends_on && `, good to ${showDate(t.ends_on)}`, t.packaging && `, ${PACKAGING[t.packaging]},`, t.location && ` from ${t.location}`];
+
 function resultCard() {
   if (!last) return h("div", { class: "panel result" }, h("h1", {}, mode === "in" ? "Scan items going in" : "Scan items coming out"),
     h("p", { class: "dim" }, "Use the barcode reader, or type a barcode below."));
@@ -196,7 +214,7 @@ function resultCard() {
   const name = h("h1", {}, [p.brand, p.name].filter(Boolean).join(" "));
   if (last.status === "out") return h("div", { class: "panel result out" }, name,
     last.used && h("p", {}, `Used ${last.used}.`),
-    last.taken.map((t) => h("p", {}, last.used ? "Use the one " : `Take ${num(t.qty, 2)} `, t.due_on ? "dated " : "with ", h("b", {}, t.due_on ? showDate(t.due_on) : "no date"), t.location ? ` from ${t.location}` : "")), stock,
+    last.taken.map((t) => h("p", {}, last.used ? "Use the one " : `Take ${num(t.qty, 2)} `, datedAs(t))), stock,
     h("div", { class: "row" }, btn("Undo", undoLast), last.used ? btn("Use more", () => askAmount(last.product)) : btn("Take another", () => onScan(last.code)),
       !last.used && btn("I only used part", async () => { const { product } = await api(`txns/${last.txn}/undo`, "POST"); last = null; await render(); await askAmount(product); })));
   const facts = [p.kcal != null && p.servings && `${num(p.kcal * p.servings)} kcal`, ...["protein", "carbs", "fat"].map((k) => p[k] != null && p.servings && `${num(p[k] * p.servings)} g ${k}`),
@@ -204,7 +222,7 @@ function resultCard() {
   return h("div", { class: "panel result in" }, name,
     h("p", {}, `Added ${num(last.qty, 1)}. `, facts.length ? `Each has ${facts.join(", ")}.` : h("span", { class: "soon" }, p.category === "food" ? "No nutrition facts found; add them so it counts." : "")), stock,
     h("div", { class: "row" }, btn("Undo", undoLast), [1, 5, 10].map((n) => btn(`Add ${n} more`, () => onScan(last.code, { qty: n }))), btn("Edit item", () => openItem(p.id))),
-    h("h2", {}, p.rotate_days ? "Rotate by" : "Expires", " ", h("span", { class: "soon" }, showDate(last.due_on))), datePicker());
+    h("h2", {}, dateName(p), " ", h("span", { class: "soon" }, showDate(last.due_on))), datePicker(), hasShelfLife(p) && shelfLife());
 }
 
 // Check out part of a package. Works by touch alone: the buttons add up.
@@ -264,7 +282,7 @@ async function pickList() {
   const draw = () => {
     const words = find.toLowerCase().split(/\s+/), shown = all.filter((p) => words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
     list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => askAmount(p)) },
-      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · "))), h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, p.next_due ? showDate(p.next_due) : "")))))
+      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · "))), h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, nextDate(p))))))
       : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing is in storage.")]));
   };
   draw();
@@ -294,7 +312,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && dialog.open && e.target.matches("input")) e.preventDefault();
     return;
   }
-  const now = performance.now();
+  const now = e.timeStamp;  // when the key was pressed, even if the page was busy
   if (now - lastKey > 100) buf = "";
   lastKey = now;
   if (e.key === "Enter") {
@@ -315,7 +333,7 @@ async function items() {
     const shown = all.filter((p) => (filter === "all" || p.category === filter) && words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
     list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(p.id)) },
       h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · "))),
-      h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, p.next_due ? showDate(p.next_due) : ""))))) : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing here yet. Scan something in to start.")]));
+      h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, nextDate(p)))))) : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing here yet. Scan something in to start.")]));
   };
   draw();
   return [
@@ -338,10 +356,13 @@ async function openItem(id) {
   const lots = p.lots.map((l) => {
     const qty = h("input", { type: "number", min: 0, step: "any", value: l.qty }), due = h("input", { type: "date", value: l.due_on ?? "" });
     const loc = h("select", {}, h("option", { value: "" }, "Not set"), places.map((x) => h("option", { value: x.id, selected: x.id === l.location_id }, x.name)));
-    return h("li", { class: "lot" }, field("Quantity", qty), field(p.rotate_days ? "Rotate by" : "Expires", due), field("Stored in", loc),
+    const pack = packSelect(l.packaging), life = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", value: years(l.shelf_months) ?? "" }), from = h("input", { type: "date", value: l.packed_on ?? l.added_on });
+    return h("li", { class: "lot" }, field("Quantity", qty), field(dateName(p), due), field("Stored in", loc),
+      hasShelfLife(p) && [field("Packaging", pack), field("Shelf life (years)", life), field("Counted from", from), l.ends_on && h("p", { class: "dim" }, `Good to about ${showDate(l.ends_on)}`)],
       h("div", { class: "row" }, btn("Save", async () => {
         if (qty.value === "") throw new Error("Enter a quantity");
-        await api("lots/" + l.id, "PUT", { qty: Number(qty.value), due_on: due.value || null, location_id: Number(loc.value) || null }); toast("Saved"); await openItem(id);
+        await api("lots/" + l.id, "PUT", { qty: Number(qty.value), due_on: due.value || null, location_id: Number(loc.value) || null,
+          ...(hasShelfLife(p) && { packaging: pack.value, shelf_months: months(life.value), packed_on: from.value || null }) }); toast("Saved"); await openItem(id);
       }), p.rotate_days && btn("Rotated today", async () => { const r = await api(`lots/${l.id}/rotate`, "POST"); toast(`Next rotation ${showDate(r.due_on)}`); await openItem(id); })));
   });
   show(h("h1", {}, p.name), h("p", { class: "dim" }, [p.brand, p.size, CATS[p.category]].filter(Boolean).join(" · ")),
@@ -356,15 +377,16 @@ async function openItem(id) {
 }
 
 const FIELDS = {
-  food: [["servings", "Servings per package"], ["serving_cups", "Cups per serving (¼ = 0.25)"], ["net_lb", "Package weight (lb)"], ["kcal", "Calories per serving"], ["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["shelf_days", "Usual shelf life (days)"]],
+  food: [["servings", "Servings per package"], ["serving_cups", "Cups per serving (¼ = 0.25)"], ["net_lb", "Package weight (lb)"], ["kcal", "Calories per serving"], ["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["shelf_years", "Approximate shelf life (years)"]],
   water: [["gallons", "Gallons per container"]],
-  medicine: [["servings", "Tablets or doses per package"], ["shelf_days", "Usual shelf life (days)"]],
+  medicine: [["servings", "Tablets or doses per package"], ["shelf_years", "Usual time until it expires (years)"]],
   ammo: [["caliber", "Caliber", "text"], ["rounds", "Rounds per box"]],
-  other: [["net_lb", "Package weight (lb)"], ["gallons", "Gallons per container"], ["shelf_days", "Usual shelf life (days)"]],
+  other: [["net_lb", "Package weight (lb)"], ["gallons", "Gallons per container"], ["shelf_years", "Approximate shelf life (years)"]],
 };
 function editItem(p, code, due_on) {
   // Keep typed values when the category changes.
-  const v = { ...p, net_lb: p.net_g ? Math.round(p.net_g / 453.59237 * 1000) / 1000 : null };
+  const v = { ...p, net_lb: p.net_g ? Math.round(p.net_g / 453.59237 * 1000) / 1000 : null, shelf_years: years(p.shelf_months), due_on };
+  const pack = packSelect(p.packaging);
   const bulk = h("input", { type: "checkbox", checked: !!p.bulk });
   const inputs = {};
   const input = (k, label, type = "number", cls = "") => field(label, inputs[k] = h("input", { type, value: v[k] ?? "", ...(type === "number" && { min: 0, step: "any", inputmode: "decimal" }) }), cls);
@@ -380,23 +402,25 @@ function editItem(p, code, due_on) {
         draw();
       } }, Object.entries(CATS).map(([k, t]) => h("option", { value: k, selected: k === v.category }, t)))),
         input("name", "Name", "text", "wide"), input("brand", "Brand", "text"), input("size", "Package size", "text"),
-        FIELDS[v.category].map((f) => input(...f)), input("rotate_days", "Rotate every (days)"), input("min_qty", "Warn when fewer than"), input("notes", "Notes", "text", "wide")),
+        FIELDS[v.category].map((f) => input(...f)), ["food", "other"].includes(v.category) && field("Packaging", pack), !p.id && ["food", "medicine", "other"].includes(v.category) && input("due_on", v.category === "medicine" ? "Expires" : "Best by", "date"), input("rotate_days", "Rotate every (days)"), input("min_qty", "Warn when fewer than"), input("notes", "Notes", "text", "wide")),
       h("label", { class: "check" }, bulk, "Bulk item: ask how much was used when it's scanned out"),
+      p.id && ["food", "other"].includes(v.category) && h("p", { class: "dim" }, "Changing the packaging or shelf life here also updates stock that still has the old setting. To change one batch, use the fields under In storage."),
       v.category === "other" && h("p", { class: "dim" }, "For fuel, batteries, bleach and anything else. Fill in \"Rotate every\" to be reminded to swap or refresh it."),
       h("div", { class: "row" }, btn(p.id ? "Save" : "Save and check in 1", save, "main"), btn("Cancel", p.id ? () => openItem(p.id) : close)));
   };
   if (!p.id && v.category === "water") v.rotate_days = 180;
   const save = async () => {
     for (const k in inputs) v[k] = inputs[k].value;
-    const body = { category: v.category, bulk: bulk.checked, net_g: Number(v.net_lb) ? Number(v.net_lb) * 453.59237 : null };
+    const body = { category: v.category, bulk: bulk.checked, packaging: pack.value, shelf_months: months(v.shelf_years), net_g: Number(v.net_lb) ? Number(v.net_lb) * 453.59237 : null };
     for (const k of ["name", "brand", "size", "notes", "caliber"]) body[k] = v[k] ?? "";
-    for (const k of ["servings", "serving_cups", "kcal", "protein", "carbs", "fat", "gallons", "rounds", "shelf_days", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
+    for (const k of ["servings", "serving_cups", "kcal", "protein", "carbs", "fat", "gallons", "rounds", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
     if (!body.name.trim()) throw new Error("Give the item a name");
     if (p.id) { await api("products/" + p.id, "PUT", body); toast("Saved"); return openItem(p.id); }
     const made = await api("products", "POST", { ...body, code });
     dialog.close();
     mode = "in"; last = null;
-    await onScan(made.codes[0].code, due_on ? { due_on } : {});
+    await onScan(made.codes[0].code, v.due_on ? { due_on: v.due_on } : {});
+    if (v.due_on && last?.status === "in") last.dateChosen = true;  // keep it for the next one scanned
   };
   draw();
 }
@@ -439,6 +463,7 @@ async function settings() {
   const water = h("input", { type: "number", min: 0, step: "0.25", value: s.water_gal_per_person });
   const read = () => groups.map((x) => ({ label: x.label.value, count: Number(x.count.value), kcal: Number(x.kcal.value) }));
   const days = h("input", { value: s.alert_days.join(", ") }), time = h("input", { type: "time", value: s.alert_time });
+  const which = h("select", {}, Object.entries({ both: "Best by and end of shelf life", best_by: "Best by only", shelf_life: "End of shelf life only" }).map(([k, t]) => h("option", { value: k, selected: k === s.food_warnings }, t)));
   const newPlace = h("input", { placeholder: "Basement shelf B" });
   const online = h("input", { type: "checkbox", checked: s.online_lookup, onchange: guard(() => save({ online_lookup: online.checked })) });
   const cid = h("input", { value: s.gmail_client_id }), secret = h("input", { type: "password", autocomplete: "off" }), to = h("input", { type: "email", value: s.gmail_to }), pasted = h("input", { placeholder: s.redirect_uri + "?state=…" });
@@ -460,8 +485,8 @@ async function settings() {
         if (!confirm(`Replace the inventory and settings with ${pick.value}? The current inventory is backed up first.`)) return;
         await api("backups/restore", "POST", { name: pick.value }); last = null; toast("Restored"); await render();
       }, "danger")]),
-    h("div", { class: "panel" }, h("h2", {}, "Warnings"), h("div", { class: "fields" }, field("Days before the date", days), field("Send at", time)),
-      btn("Save", () => save({ alert_days: days.value.split(/[\s,]+/).filter(Boolean).map(Number), alert_time: time.value }), "main")),
+    h("div", { class: "panel" }, h("h2", {}, "Warnings"), h("div", { class: "fields" }, field("Days before the date", days), field("Send at", time), field("For food with both dates, warn about", which)),
+      btn("Save", () => save({ alert_days: days.value.split(/[\s,]+/).filter(Boolean).map(Number), alert_time: time.value, food_warnings: which.value }), "main")),
     h("div", { class: "panel" }, h("h2", {}, "Gmail"), s.gmail_connected ? [h("p", {}, "Connected. Granary can send mail but can't read any."),
       h("div", { class: "fields" }, field("Send warnings to", to)), h("div", { class: "row" }, btn("Save", () => save({ gmail_to: to.value }), "main"), test("gmail"), btn("Disconnect", async () => { await api("gmail/disconnect", "POST"); await render(); }, "danger"))]
       : [h("p", { class: "dim" }, "You need a free Google client first. ", h("a", { href: "https://github.com/D1LLeX/granary/blob/main/docs/gmail.md", target: "_blank", rel: "noopener" }, "Follow the Gmail guide"), "."),

@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS products (
   rounds INTEGER, caliber TEXT NOT NULL DEFAULT '',              -- per unit
   net_g REAL, serving_cups REAL,                                 -- for using part of a package
   bulk INTEGER NOT NULL DEFAULT 0,                               -- ask how much at check-out
-  shelf_days INTEGER, rotate_days INTEGER, min_qty REAL,
+  packaging TEXT NOT NULL DEFAULT '',                            -- usual packaging and shelf life,
+  shelf_months INTEGER,                                          -- copied to new lots
+  rotate_days INTEGER, min_qty REAL,
   notes TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'manual');
 CREATE TABLE IF NOT EXISTS codes (
@@ -33,7 +35,9 @@ CREATE TABLE IF NOT EXISTS lots (
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
   location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
   qty REAL NOT NULL CHECK (qty >= 0),
-  due_on TEXT,                                                   -- expires, or rotate water by
+  due_on TEXT,                                                   -- best by, expires, or rotate by
+  packaging TEXT NOT NULL DEFAULT '',
+  packed_on TEXT, shelf_months INTEGER,                          -- shelf life, and when it started
   added_on TEXT NOT NULL DEFAULT (date('now','localtime')));
 CREATE INDEX IF NOT EXISTS lots_product ON lots(product_id);
 CREATE TABLE IF NOT EXISTS events (
@@ -52,7 +56,7 @@ CREATE TABLE IF NOT EXISTS notified (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-SCHEMA_VERSION = 2  # bump with a migration in init() when the schema changes
+SCHEMA_VERSION = 3  # bump with a migration in init() when the schema changes
 
 DEFAULTS = {
     "household": [
@@ -64,6 +68,7 @@ DEFAULTS = {
     "goal_water_days": 0,
     "alert_days": [60, 30, 7, 0],
     "alert_time": "08:00",
+    "food_warnings": "both",  # for lots with both dates: both, best_by or shelf_life
     "online_lookup": True,
     "ntfy_url": "https://ntfy.sh",
     "ntfy_topic": "",
@@ -103,6 +108,7 @@ def init():
     os.chmod(path(), 0o600)  # holds the Gmail token once connected
     c.executescript(SCHEMA)
     version = c.execute("PRAGMA user_version").fetchone()[0]
+    c.execute("BEGIN IMMEDIATE")  # a migration happens completely or not at all
     if version == 0:
         c.execute("INSERT OR IGNORE INTO locations(name) VALUES ('Storage room')")
     if version == 1:  # 0.3: part-used packages
@@ -110,6 +116,17 @@ def init():
             c.execute(f"ALTER TABLE products ADD COLUMN {col}")
         c.executemany("UPDATE products SET net_g=? WHERE id=?", [
             (units.weight_g(size), id_) for id_, size in c.execute("SELECT id, size FROM products WHERE category IN ('food','other')").fetchall()])
+    if version in (1, 2):  # 0.4: best by and shelf life are separate dates
+        for sql in ("products ADD COLUMN packaging TEXT NOT NULL DEFAULT ''", "lots ADD COLUMN packaging TEXT NOT NULL DEFAULT ''",
+                    "lots ADD COLUMN packed_on TEXT", "lots ADD COLUMN shelf_months INTEGER"):
+            c.execute(f"ALTER TABLE {sql}")
+        # A date that is exactly check-in plus the usual shelf life was Granary's estimate, not one from the package.
+        c.execute("""UPDATE lots SET packed_on=added_on, due_on=NULL,
+                       shelf_months=(SELECT max(1, round(shelf_days/30.4375)) FROM products WHERE id=product_id)
+                     WHERE due_on=(SELECT date(lots.added_on, '+'||p.shelf_days||' days') FROM products p
+                                   WHERE p.id=product_id AND p.rotate_days IS NULL AND p.category IN ('food','other'))""")
+        c.execute("ALTER TABLE products RENAME COLUMN shelf_days TO shelf_months")
+        c.execute("UPDATE products SET shelf_months=max(1, round(shelf_months/30.4375)) WHERE shelf_months IS NOT NULL")
     c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()
     c.close()
