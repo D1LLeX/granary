@@ -459,10 +459,10 @@ def bar_svg(code):
 
 def label_page(cards):
     body = "".join(f'<section><h1>{escape(t)}</h1><div class="codes">{qr_svg(c)}'
-                   f'{bar_svg(c) if re.fullmatch(r"[ -~]{1,40}", c) else ""}</div><p>{escape(c)}</p></section>'
+                   f'{bar_svg(c) if re.fullmatch(r"[ -~]{1,40}", c) else ""}</div><p><img src="/brand/mark-black.svg" alt=""> {escape(c)}</p></section>'
                    for t, c in cards)
     page = ('<!doctype html><html lang="en"><meta charset="utf-8"><title>Granary labels</title>'
-            '<link rel="stylesheet" href="/labels.css"><script src="/labels.js" defer></script>'
+            '<link rel="icon" href="/brand/favicon.svg"><link rel="stylesheet" href="/labels.css"><script src="/labels.js" defer></script>'
             f'<nav><a href="/">Back</a><button>Print</button></nav>{body}</html>')
     return HTMLResponse(page)
 

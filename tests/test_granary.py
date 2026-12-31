@@ -262,3 +262,14 @@ def test_gmail_flow(api, monkeypatch):
     raw = base64.urlsafe_b64decode(calls[-1][1]["json"]["raw"]).decode()
     assert "To: a@example.com" in raw and calls[-1][1]["headers"]["Authorization"] == "Bearer at"
     assert json.dumps(api.get("/api/settings").json()).count("rt") == 0 or api.get("/api/settings").json()["gmail_connected"]
+
+
+def test_brand_files_are_served(api):
+    page = api.get("/").text
+    css = api.get("/style.css").text
+    paths = [p.split('"')[0] for p in page.split('"/')[1:]] + ["brand/" + u.split(")")[0] for u in css.split("url(brand/")[1:]]
+    paths += [i["src"][1:] for i in api.get("/site.webmanifest").json()["icons"]] + ["brand/mark-black.svg"]
+    assert len(paths) >= 12
+    for p in paths:
+        assert api.get("/" + p).status_code == 200, p
+    assert "fonts.g" not in page + css  # must work offline

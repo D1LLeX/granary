@@ -1,4 +1,7 @@
-# Granary
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="app/static/brand/logo.svg">
+  <img src="brand/logo-on-light.svg" alt="Granary" height="96">
+</picture>
 
 Keep track of the food, water, medicine and ammunition you have stored. Scan things in, scan them out, and see how many days your supplies would last your household.
 
@@ -70,4 +73,4 @@ cd /opt/granary && sudo docker compose down -v && sudo rm -r /opt/granary
 - [Roadmap](docs/roadmap.md): Raspberry Pi kiosk, meal suggestions
 - [Working on the code](CLAUDE.md)
 
-MIT licensed. Food data is © Open Food Facts contributors, under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).
+The code is MIT licensed. The bundled Barlow and Big Shoulders fonts are under the SIL Open Font License. Food data is © Open Food Facts contributors, under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).

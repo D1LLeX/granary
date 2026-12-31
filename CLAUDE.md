@@ -20,6 +20,7 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 | `app/alerts.py` | Gmail OAuth, ntfy, daily digest |
 | `app/db.py` | Schema and default settings |
 | `app/static/` | The screens |
+| `app/static/brand/`, `brand/` | Logo, icons and fonts the app serves; print versions and `build.py` |
 | `install.sh`, `compose.yml` | What users install |
 | `.github/workflows/ci.yml` | Tests, builds the amd64/arm64 image, then runs the real installer on machines with Docker removed |
 
@@ -33,4 +34,5 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 - Every non-GET request needs the `X-Granary: 1` header. This blocks other websites from changing the inventory.
 - Tokens are write-only through the API.
 - Schema changes need a migration keyed on `PRAGMA user_version` in `db.init()`.
+- Brand: the lantern with a grain for a flame. Logo files come from `brand/build.py`; edit that, not the SVGs. Below about 32 px use `favicon.svg`. Lamp yellow `#ffc93c` is the only accent; green and orange are reserved for check in and check out. No military theme.
 - Measurements are US units (gallons).

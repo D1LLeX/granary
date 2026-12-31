@@ -373,7 +373,7 @@ const pages = { "#home": home, "#scan": scan, "#items": items, "#settings": sett
 let drawing = 0;
 async function render() {
   const mine = ++drawing, hash = pages[location.hash] ? location.hash : "#home";
-  document.querySelectorAll("nav a").forEach((a) => a.toggleAttribute("aria-current", a.getAttribute("href") === hash));
+  document.querySelectorAll("nav a:not(.home)").forEach((a) => a.toggleAttribute("aria-current", a.getAttribute("href") === hash));
   let content;
   try { content = await pages[hash](); } catch (e) { content = [h("p", { class: "panel bad" }, e.message), btn("Try again", render)]; }
   if (mine === drawing) view.replaceChildren(...content.flat(Infinity).filter(Boolean));
