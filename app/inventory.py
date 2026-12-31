@@ -114,12 +114,14 @@ def tags(lot, warn: dict, today: date) -> list[str]:
     return out
 
 
-def check_out(c, product, qty) -> dict:
-    """Take first from the lots that run out of time soonest, and say which ones to grab."""
+def check_out(c, product, qty, lot_id=None) -> dict:
+    """Take first from the lots that run out of time soonest, or only from one lot. Says which ones to grab."""
     lots = c.execute(
         f"""SELECT l.*, {ENDS} AS ends_on, loc.name AS location FROM lots l JOIN products p ON p.id=l.product_id
             LEFT JOIN locations loc ON loc.id=l.location_id
             WHERE product_id=? AND qty>0 ORDER BY {LAST} IS NULL, {LAST}, l.due_on IS NULL, l.due_on, l.id""", (product["id"],)).fetchall()
+    if lot_id is not None:
+        lots = [l for l in lots if l["id"] == lot_id]
     have = sum(l["qty"] for l in lots)
     if have <= 0:
         raise StockError("None in stock")
@@ -134,7 +136,7 @@ def check_out(c, product, qty) -> dict:
             n = lot["qty"]  # don't leave a crumb behind from rounding
         c.execute("UPDATE lots SET qty=qty-? WHERE id=?", (n, lot["id"]))
         _log(c, txn, "out", product["id"], lot["id"], -n)
-        taken.append({"qty": n, **{k: lot[k] for k in ("due_on", "ends_on", "packaging", "location")}})
+        taken.append({"qty": n, **{k: lot[k] for k in ("id", "due_on", "ends_on", "packaging", "location")}})
         left -= n
     return {"txn": txn, "taken": taken, "qty": qty}
 

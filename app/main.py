@@ -148,6 +148,7 @@ class ScanIn(BaseModel):
 class UseIn(BaseModel):
     amount: Qty
     unit: Literal["each", "servings", "cups", "lb", "oz", "g", "gal", "rounds"]
+    lot_id: int | None = None  # otherwise, whichever runs out of time first
 
 
 class CodeIn(BaseModel):
@@ -342,10 +343,11 @@ def use(id_: int, body: UseIn):
         per = units.per_package(product).get(body.unit)
         if not per:
             raise HTTPException(409, f"Granary doesn't know how many {units.NAMES[body.unit][1]} a package holds")
-        have = c.execute("SELECT COALESCE(SUM(qty),0) FROM lots WHERE product_id=?", (id_,)).fetchone()[0]
+        have = c.execute("SELECT COALESCE(SUM(qty),0) FROM lots WHERE product_id=?1 AND (?2 IS NULL OR id=?2)",
+                         (id_, body.lot_id)).fetchone()[0]
         if 0 < have < body.amount / per - inventory.TINY:
             raise inventory.StockError(f"Only {units.say(have * per, body.unit)} left")
-        result = inventory.check_out(c, product, body.amount / per)
+        result = inventory.check_out(c, product, body.amount / per, body.lot_id)
         return {"status": "out", "used": units.say(body.amount, body.unit), **result, "product": product_view(c, id_)}
 
 
@@ -365,10 +367,15 @@ def revise(txn: str, body: ReviseIn):
 def products():
     with db.connect() as c:
         s, today, found = db.get_settings(c), date.today(), {}
-        for r in c.execute(f"""SELECT p.id, p.category, p.rotate_days, p.warn, l.due_on, {inventory.ENDS} AS ends_on
-                               FROM lots l JOIN products p ON p.id=l.product_id WHERE l.qty>0"""):
-            found.setdefault(r["id"], set()).update(inventory.tags(r, inventory.warn_settings(s, r), today))
-        return [{**dict(r), "warn": json.loads(r["warn"]), "serving": units.serving(r), "tags": [t for t in inventory.TAGS if t in found.get(r["id"], ())]} for r in c.execute(
+        for r in c.execute(f"""SELECT p.id AS product_id, p.category, p.rotate_days, p.warn, l.id, l.qty, l.due_on, l.packaging, {inventory.ENDS} AS ends_on,
+                                   loc.name AS location
+                               FROM lots l JOIN products p ON p.id=l.product_id LEFT JOIN locations loc ON loc.id=l.location_id
+                               WHERE l.qty>0 ORDER BY {inventory.LAST} IS NULL, {inventory.LAST}, l.due_on, l.id"""):
+            found.setdefault(r["product_id"], []).append({
+                **{k: r[k] for k in ("id", "qty", "due_on", "ends_on", "packaging", "location")},
+                "tags": inventory.tags(r, inventory.warn_settings(s, r), today)})
+        return [{**dict(r), "warn": json.loads(r["warn"]), "serving": units.serving(r), "lots": found.get(r["id"], []),
+                 "tags": [t for t in inventory.TAGS if any(t in l["tags"] for l in found.get(r["id"], []))]} for r in c.execute(
             f"""SELECT p.*, COALESCE(SUM(l.qty),0) AS qty, MIN(CASE WHEN l.qty>0 THEN {inventory.LAST} END) AS next_due,
                       {inventory.ENDS} IS NOT NULL AS next_is_shelf_life  -- SQLite takes this from the MIN row
                FROM products p LEFT JOIN lots l ON l.product_id=p.id GROUP BY p.id ORDER BY p.name COLLATE NOCASE""")]

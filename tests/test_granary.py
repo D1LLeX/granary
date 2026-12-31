@@ -795,3 +795,22 @@ def test_cups_come_from_the_serving_size(api):
 def test_lookup_keeps_the_serving_size():
     assert lookup.from_off({"product_name": "Beans", "serving_quantity": 130, "serving_size": "0.5 cup (130 g)"})["serving_size"] == "0.5 cup (130 g)"
     assert lookup.from_off({"product_name": "Rice"})["serving_size"] == "100 g"
+
+
+def test_same_item_with_two_expirations(api):
+    p = api.post("/api/products", json={"name": "Tylenol", "category": "medicine", "servings": 100}).json()
+    code = p["codes"][0]["code"]
+    scan(api, code, due_on=day(700))
+    scan(api, code, due_on=day(30), qty=2)
+    row, = api.get("/api/products").json()
+    assert row["qty"] == 3 and [(l["qty"], l["due_on"], l["tags"]) for l in row["lots"]] == [
+        (2, day(30), ["Approaching Shelf Life"]), (1, day(700), [])]
+    later = row["lots"][1]["id"]
+    url = f"/api/products/{p['id']}/use"
+    r = api.post(url, json={"amount": 25, "unit": "servings", "lot_id": later}).json()
+    assert [(t["due_on"], t["id"]) for t in r["taken"]] == [(day(700), later)]
+    assert [l["qty"] for l in r["product"]["lots"]] == [2, .75]
+    r = api.post(url, json={"amount": 1, "unit": "each", "lot_id": later})
+    assert r.status_code == 409 and r.json()["detail"] == "Only 0.75 packages left"
+    assert api.post(url, json={"amount": 1, "unit": "each", "lot_id": 9999}).status_code == 409
+    assert api.post(url, json={"amount": 1, "unit": "each"}).json()["taken"][0]["due_on"] == day(30)

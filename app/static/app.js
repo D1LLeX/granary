@@ -70,6 +70,23 @@ function measure(kind, label, base, unit, size) {
   return { el: h("div", {}, h("label", {}, label), h("div", { class: "measure" }, amount, units)), unit: () => units.value,
     get: () => typed ? (Number(amount.value) > 0 ? Number(amount.value) * by[units.value] : null) : base || null };
 }
+const lotText = (p, l) => list(l.due_on && `${dateName(p)} ${showDate(l.due_on)}`, l.ends_on && `Good to ${showDate(l.ends_on)}`, !l.due_on && !l.ends_on && "No date", l.packaging && PACKAGING[l.packaging], l.location);
+// One item in a list. With more than one batch, a button opens them underneath.
+const unfolded = new Set();
+function itemRow(p, details, open, openLot = open) {
+  const main = h("button", { class: "item", onclick: guard(() => open(p)) },
+    h("span", {}, p.name, details.filter(Boolean).map((t) => h("small", {}, t)), tagList(p.tags)), h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, nextDate(p))));
+  if (p.lots.length < 2) return h("li", {}, main);
+  const batches = h("ul", { class: "batches", hidden: !unfolded.has(p.id) }, p.lots.map((l) => h("li", {}, h("button", { class: "item", onclick: guard(() => openLot(p, l)) },
+    h("span", {}, lotText(p, l), tagList(l.tags)), h("b", {}, num(l.qty, 2))))));
+  const label = () => `${batches.hidden ? "▸" : "▾"} ${p.lots.length} batches`;
+  const toggle = h("button", { type: "button", class: "btn", "aria-expanded": String(!batches.hidden), "aria-label": `Batches of ${p.name}`, onclick: () => {
+    batches.hidden = !batches.hidden;
+    if (batches.hidden) unfolded.delete(p.id); else unfolded.add(p.id);
+    toggle.textContent = label(); toggle.setAttribute("aria-expanded", String(!batches.hidden));
+  } }, label());
+  return h("li", {}, h("div", { class: "foldable" }, main, toggle), batches);
+}
 const packSelect = (value) => h("select", {}, Object.entries(PACKAGING).map(([k, t]) => h("option", { value: k, selected: k === (value ?? "") }, t)));
 
 // "2.92 (about 146 servings)" once a package has been opened.
@@ -244,6 +261,13 @@ const packButtons = () => h("div", { class: "row" }, Object.entries(PACKAGING).s
 const datedAs = (t) => [t.due_on ? "dated " : t.ends_on ? "good to " : "with ", h("b", {}, t.due_on || t.ends_on ? showDate(t.due_on ?? t.ends_on) : "no date"),
   t.due_on && t.ends_on && `, good to ${showDate(t.ends_on)}`, t.packaging && `, ${PACKAGING[t.packaging]},`, t.location && ` from ${t.location}`];
 
+// Put it back, then ask how much and which batch.
+async function retake() {
+  const { product } = await api(`txns/${last.txn}/undo`, "POST");
+  last = null;
+  await render();
+  await askAmount(product);
+}
 function resultCard() {
   if (!last) return h("div", { class: "panel result" }, h("h1", {}, mode === "in" ? "Scan items going in" : "Scan items coming out"),
     h("p", { class: "dim" }, "Use the barcode reader, or type a barcode below."));
@@ -261,7 +285,7 @@ function resultCard() {
     last.used && h("p", {}, `Used ${last.used}.`), servingText(p) && h("p", { class: "dim" }, servingText(p)),
     last.taken.map((t) => h("p", {}, last.used ? "Use the one " : `Take ${num(t.qty, 2)} `, datedAs(t))), stock,
     h("div", { class: "row" }, btn("Undo", undoLast), last.used ? btn("Use more", () => askAmount(last.product)) : btn("Take another", () => onScan(last.code)),
-      !last.used && btn("I only used part", async () => { const { product } = await api(`txns/${last.txn}/undo`, "POST"); last = null; await render(); await askAmount(product); })));
+      !last.used && btn("I only used part", retake), last.product.lots.some((l) => !last.taken.some((t) => t.id === l.id)) && btn("Take a different date", retake)));
   const facts = [p.kcal != null && p.servings && `${num(p.kcal * p.servings)} kcal`, ...["protein", "carbs", "fat"].map((k) => p[k] != null && p.servings && `${num(p[k] * p.servings)} g ${k}`),
     p.gallons && `${num(p.gallons, 2)} gal`, p.rounds && `${num(p.rounds)} rounds`].filter(Boolean);
   return h("div", { class: "panel result in" }, name,
@@ -273,8 +297,10 @@ function resultCard() {
 }
 
 // Check out part of a package. Works by touch alone: the buttons add up.
-async function askAmount(p) {
+async function askAmount(p, lot) {
   p = await api("products/" + p.id);
+  const from = h("select", { onchange: () => preview() }, h("option", { value: "" }, "Whichever runs out of time first"), p.lots.map((l) => h("option", { value: l.id, selected: l.id === lot?.id }, `${lotText(p, l)} (${num(l.qty, 2)})`)));
+  const picked = () => p.lots.find((l) => String(l.id) === from.value), have = () => picked()?.qty ?? p.qty;
   const offer = { food: ["cups", "servings", "lb", "oz", "each"], water: ["gal", "each"], ammo: ["rounds", "each"], medicine: ["servings", "each"], other: ["lb", "oz", "gal", "each"] }[p.category]
     .filter((u) => p.units[u] || p.category !== "other");
   let unit = offer.find((u) => p.units[u]) ?? "each";
@@ -283,8 +309,9 @@ async function askAmount(p) {
   let facts = {};
   const preview = () => {
     const per = p.units[unit], n = Number(amount.value);
-    const left = per && p.qty * per - n;
-    after.textContent = !per || !n ? "" : left < -0.005 ? `Only ${num(p.qty * per, 2)} ${UNITS[unit][0]} left.` : `Leaves ${num(Math.max(0, left), 2)} ${UNITS[unit][0]}${unit === "each" ? "" : `, or ${num(Math.max(0, left / per), 2)} packages`}.`;
+    const left = per && have() * per - n, what = (picked() ?? p.lots[0])?.qty % 1;  // what's left of the package in use
+    empty.hidden = !(what > 0.004 && what < 0.996);
+    after.textContent = !per || !n ? "" : left < -0.005 ? `Only ${num(have() * per, 2)} ${UNITS[unit][0]} left${picked() ? " in that batch" : ""}.` : `Leaves ${num(Math.max(0, left), 2)} ${UNITS[unit][0]}${unit === "each" ? "" : `, or ${num(Math.max(0, left / per), 2)} packages`}.`;
   };
   const draw = () => {
     units.replaceChildren(...offer.map((u) => btn(UNITS[u][0], () => { unit = u; amount.value = ""; draw(); }, "", { "aria-pressed": String(u === unit) })));
@@ -311,36 +338,44 @@ async function askAmount(p) {
       }
       p = await api("products/" + p.id, "PUT", { ...p, bulk: !!p.bulk, ...add });
     }
-    last = { ...await api(`products/${p.id}/use`, "POST", { amount: n, unit: u }), code: null };
+    last = { ...await api(`products/${p.id}/use`, "POST", { amount: n, unit: u, lot_id: picked()?.id ?? null }), code: null };
     beep(true);
     mode = "out";
     dialog.close();
     scrollTo(0, 0);  // the result and Undo are at the top
     if (location.hash === "#scan") render(); else location.hash = "#scan";
   };
-  const open = p.lots[0] ? p.lots[0].qty % 1 : 0;  // what's left of the package in use
+  const empty = btn("The open package is empty", () => use((picked() ?? p.lots[0]).qty % 1, "each"));
   draw();
   show(h("h1", {}, "How much did you use?"), h("p", {}, [p.brand, p.name].filter(Boolean).join(" "), h("span", { class: "dim" }, ` · ${stockText(p)} in storage`)), servingText(p) && h("p", {}, servingText(p)),
-    units, missing, h("div", { class: "amount" }, amount, quick), after,
-    h("div", { class: "row" }, btn("Check out", () => use(Number(amount.value), unit), "main"), open > 0.004 && open < 0.996 && btn("The open package is empty", () => use(open, "each")), btn("Cancel", close)));
+    p.lots.length > 1 && field("Take from", from), units, missing, h("div", { class: "amount" }, amount, quick), after,
+    h("div", { class: "row" }, btn("Check out", () => use(Number(amount.value), unit), "main"), empty, btn("Cancel", close)));
 }
 
 let find = "";
-async function pickList() {
-  const all = (await api("products")).filter((p) => p.qty > 0), list = h("ul", { class: "list" });
+// Add another of an item already entered. A different date makes a new batch under the same item.
+async function addStock(p) {
+  const { codes } = await api("products/" + p.id);
+  mode = "in"; last = null;
+  await onScan((codes.find((c) => c.qty === 1) ?? codes[0]).code);
+  scrollTo(0, 0);
+}
+async function pickList(adding) {
+  const all = (await api("products")).filter((p) => adding || p.qty > 0), rows = h("ul", { class: "list" });
   const draw = () => {
     const words = find.toLowerCase().split(/\s+/), shown = all.filter((p) => words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
-    list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => askAmount(p)) },
-      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · ")), servingText(p) && h("small", {}, servingText(p))), h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, nextDate(p))))))
+    rows.replaceChildren(...(shown.length ? shown.map((p) => itemRow(p, [list(p.brand, p.size || p.caliber), !adding && servingText(p)], adding ? addStock : (p) => askAmount(p), adding ? addStock : askAmount))
       : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing is in storage.")]));
   };
   draw();
-  return h("div", { class: "panel" }, h("h2", {}, "Or choose from the list"), field("Search", h("input", { type: "search", value: find, oninput: (e) => { find = e.target.value; draw(); } })), list);
+  const search = field("Search", h("input", { type: "search", value: find, oninput: (e) => { find = e.target.value; draw(); } }));
+  if (adding) return all.length > 0 && h("div", { class: "panel" }, section("scan-have", "Add more of something you have", "Same item, new date", false, search, rows));
+  return h("div", { class: "panel" }, h("h2", {}, "Or choose from the list"), search, rows);
 }
 
 async function scan() {
   const places = await loadPlaces();
-  const chooser = mode === "out" && await pickList();
+  const chooser = await pickList(mode === "in");
   const input = h("input", { placeholder: "Type a barcode", "aria-label": "Barcode", autocomplete: "off", onkeydown: (e) => { if (e.key === "Enter" && input.value.trim()) { e.preventDefault(); onScan(input.value.trim()); input.value = ""; } } });
   return [
     h("div", { class: "modes" }, [["in", "Check in"], ["out", "Check out"]].map(([m, t]) => h("button", { class: m, "aria-pressed": String(mode === m), onclick: () => setMode(m) }, t))),
@@ -376,21 +411,19 @@ document.addEventListener("keydown", (e) => {
 let filter = "all", search = "", tag = "";
 async function items() {
   const all = await api("products");
-  const list = h("ul", { class: "list panel" }), tags = [...new Set(all.flatMap((p) => p.tags))].sort();
+  const rows = h("ul", { class: "list panel" }), tags = [...new Set(all.flatMap((p) => p.tags))].sort();
   if (!tags.includes(tag)) tag = "";
   const draw = () => {
     const words = search.toLowerCase().split(/\s+/);
     const shown = all.filter((p) => (filter === "all" || p.category === filter) && (!tag || p.tags.includes(tag)) && words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
-    list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(p.id)) },
-      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · ")), tagList(p.tags)),
-      h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, nextDate(p)))))) : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing here yet. Scan something in to start.")]));
+    rows.replaceChildren(...(shown.length ? shown.map((p) => itemRow(p, [list(p.brand, p.size || p.caliber)], (p) => openItem(p.id))) : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing here yet. Scan something in to start.")]));
   };
   draw();
   return [
     h("div", { class: "row" }, Object.entries({ all: "All", ...CATS }).map(([k, t]) => btn(t, () => { filter = k; render(); }, "", { "aria-pressed": String(filter === k) }))),
     tags.length > 0 && h("div", { class: "row" }, tags.map((t) => btn(`${t} (${all.filter((p) => p.tags.includes(t)).length})`, () => { tag = tag === t ? "" : t; render(); }, "", { "aria-pressed": String(tag === t) }))),
     h("div", { class: "fields" }, field("Search", h("input", { type: "search", value: search, oninput: (e) => { search = e.target.value; draw(); } }))),
-    list, h("div", { class: "row" }, btn("Add item", () => editItem({ category: filter === "all" ? "food" : filter }, null), "main"), h("a", { class: "btn", href: "/api/export.csv" }, "Export spreadsheet")),
+    rows, h("div", { class: "row" }, btn("Add item", () => editItem({ category: filter === "all" ? "food" : filter }, null), "main"), h("a", { class: "btn", href: "/api/export.csv" }, "Export spreadsheet")),
   ];
 }
 
@@ -425,7 +458,7 @@ async function openItem(id) {
     h("p", { class: "dim" }, "Barcodes: " + p.codes.map((c) => c.code + (c.qty !== 1 ? ` (${num(c.qty, 1)} per scan)` : "")).join(", ")),
     h("div", { class: "row" }, btn("Done", close, "main"), btn("Edit details", () => editItem(p)), h("a", { class: "btn", href: "/labels/" + p.id }, "Print label"),
       p.qty > 0 && btn("Use some", () => askAmount(p)),
-      p.codes[0] && btn("Add stock", () => { dialog.close(); mode = "in"; onScan(p.codes.find((c) => c.qty === 1)?.code ?? p.codes[0].code); }),
+      p.codes[0] && btn("Add stock", () => { dialog.close(); return addStock(p); }),
       btn("Delete", async () => { if (confirm(`Delete ${p.name} and its history?`)) { await api("products/" + p.id, "DELETE"); last = null; close(); } }, "danger")));
 }
 

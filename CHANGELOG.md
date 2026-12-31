@@ -3,6 +3,7 @@
 ## 0.4.1
 - Enter package weight in lb, oz, g or kg, and container size in gallons, quarts, fl oz, liters or ml. No converting needed.
 - Serving sizes are saved, and shown when you check items out.
+- Items with several dates open in the lists to show each batch. Choose which one to take from, and add another batch by picking an item you already have.
 
 ## 0.4.0
 - Update Granary from Settings, with no command to run.
