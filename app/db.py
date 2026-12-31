@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS products (
   rounds INTEGER, caliber TEXT NOT NULL DEFAULT '',              -- per unit
   net_g REAL, serving_cups REAL,                                 -- for using part of a package
   weight_unit TEXT NOT NULL DEFAULT '', volume_unit TEXT NOT NULL DEFAULT '',  -- as typed, for display only
+  serving_size TEXT NOT NULL DEFAULT '',                         -- as on the label: 1/4 cup (45 g)
   bulk INTEGER NOT NULL DEFAULT 0,                               -- ask how much at check-out
   packaging TEXT NOT NULL DEFAULT '',                            -- usual packaging and shelf life,
   shelf_months INTEGER,                                          -- copied to new lots
@@ -136,8 +137,8 @@ def init():
             c.execute("INSERT OR REPLACE INTO settings VALUES ('warn',?)",
                       (json.dumps({k: {"alert": True, "days": days, "soon": max(days)} for k in DEFAULTS["warn"]}),))
             c.execute("DELETE FROM settings WHERE key='alert_days'")
-    if version in (1, 2, 3):  # 0.4.1: remember the unit typed for weight and volume
-        for col in ("weight_unit", "volume_unit"):
+    if version in (1, 2, 3):  # 0.4.1: units as typed, and the label's serving size
+        for col in ("weight_unit", "volume_unit", "serving_size"):
             c.execute(f"ALTER TABLE products ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
     c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()

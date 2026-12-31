@@ -470,7 +470,7 @@ def old_schema():
     s = db.SCHEMA.replace("shelf_months INTEGER,                                          -- copied", "shelf_days INTEGER, -- copied")
     s = s.replace("packed_on TEXT, shelf_months INTEGER, ", "")
     assert "  weight_unit TEXT" in s
-    return "\n".join(l for l in s.splitlines() if not l.strip().startswith(("packaging TEXT", "warn TEXT", "weight_unit TEXT")))
+    return "\n".join(l for l in s.splitlines() if not l.strip().startswith(("packaging TEXT", "warn TEXT", "weight_unit TEXT", "serving_size TEXT")))
 
 
 def test_upgrade_from_first_schema(tmp_path, monkeypatch):
@@ -766,7 +766,7 @@ def test_upgrade_from_0_4_0(tmp_path, monkeypatch):
     import sqlite3
     monkeypatch.setenv("GRANARY_DB", str(tmp_path / "old.db"))
     c = sqlite3.connect(tmp_path / "old.db")
-    c.executescript("\n".join(l for l in db.SCHEMA.splitlines() if "weight_unit" not in l)
+    c.executescript("\n".join(l for l in db.SCHEMA.splitlines() if "weight_unit" not in l and "serving_size" not in l)
                     + "PRAGMA user_version=3; INSERT INTO products(name,category,net_g,shelf_months) VALUES ('Rice','food',2268,24);")
     c.close()
     db.init()
@@ -774,3 +774,24 @@ def test_upgrade_from_0_4_0(tmp_path, monkeypatch):
     with db.connect() as c:
         row = c.execute("SELECT * FROM products").fetchone()
         assert (row["net_g"], row["shelf_months"], row["weight_unit"], row["volume_unit"]) == (2268, 24, "", "")
+
+
+@pytest.mark.parametrize("facts,want", [
+    ({"serving_size": "2 Tbsp (33 g)", "net_g": 1361, "servings": 41}, "2 Tbsp (33 g)"),
+    ({"net_g": 5 * units.GRAMS["lb"], "servings": 50, "serving_cups": .25}, "1/4 cup (about 1.6 oz)"),
+    ({"net_g": 500, "weight_unit": "g", "servings": 10}, "about 50 g"),
+    ({"serving_cups": 1.5}, "1.5 cups"), ({"servings": 4}, ""), ({}, "")])
+def test_serving_size(api, facts, want):
+    p = api.post("/api/products", json={"name": "x", "category": "food", **facts}).json()
+    assert p["serving"] == want == api.get("/api/products").json()[0]["serving"]
+
+
+def test_cups_come_from_the_serving_size(api):
+    p = api.post("/api/products", json={"name": "x", "category": "food", "servings": 10, "serving_size": "1/4 cup (45 g)"}).json()
+    assert p["units"]["cups"] == 2.5
+    assert api.post("/api/products", json={"name": "y", "category": "medicine", "servings": 10, "net_g": 5}).json()["serving"] == ""
+
+
+def test_lookup_keeps_the_serving_size():
+    assert lookup.from_off({"product_name": "Beans", "serving_quantity": 130, "serving_size": "0.5 cup (130 g)"})["serving_size"] == "0.5 cup (130 g)"
+    assert lookup.from_off({"product_name": "Rice"})["serving_size"] == "100 g"

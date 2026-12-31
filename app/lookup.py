@@ -35,11 +35,13 @@ def from_off(p: dict) -> dict | None:
     n = p.get("nutriments") or {}
     size, serving = _num(p.get("product_quantity")), _num(p.get("serving_quantity"))
     out = {"name": name[:200], "brand": (p.get("brands") or "").split(",")[0].strip()[:100],
-           "size": (p.get("quantity") or "")[:60], "category": "food", "source": "Open Food Facts"}
+           "size": (p.get("quantity") or "")[:60], "category": "food", "source": "Open Food Facts",
+           "serving_size": (p.get("serving_size") or "").strip()[:60]}
     keys = {"kcal": "energy-kcal", "protein": "proteins", "carbs": "carbohydrates", "fat": "fat"}
     per_serving = _num(n.get("energy-kcal_serving")) is not None
     if not per_serving and not serving:
         serving = 100.0  # no serving size given: count in 100 g servings
+        out["serving_size"] = "100 g"
     for ours, theirs in keys.items():
         value = _num(n.get(f"{theirs}_serving"))
         if value is None and serving and _num(n.get(f"{theirs}_100g")) is not None:

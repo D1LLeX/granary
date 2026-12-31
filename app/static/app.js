@@ -25,6 +25,7 @@ const dateName = (p) => p.rotate_days ? "Rotate by" : p.category === "medicine" 
 const years = (months) => months ? Math.round(months / 12 * 100) / 100 : null;
 const months = (y) => Number(y) > 0 ? Math.max(1, Math.round(Number(y) * 12)) : null;
 const nextDate = (p) => p.next_due ? (p.next_is_shelf_life ? "Good to " : "") + showDate(p.next_due) : "";
+const servingText = (p) => p.serving && `Serving size: ${p.serving}${p.kcal != null ? `, ${num(p.kcal)} kcal` : ""}`;
 const tagList = (tags) => tags.length > 0 && h("span", { class: "tags" }, tags.map((t) => h("span", { class: `tag ${t === "Expired" ? "bad" : "soon"}` }, t)));
 // Collapsible group. `info` shows what's inside while it's closed. Stays open or closed when the screen redraws.
 const opened = {};
@@ -257,7 +258,7 @@ function resultCard() {
   }
   const name = h("h1", {}, [p.brand, p.name].filter(Boolean).join(" "));
   if (last.status === "out") return h("div", { class: "panel result out" }, name,
-    last.used && h("p", {}, `Used ${last.used}.`),
+    last.used && h("p", {}, `Used ${last.used}.`), servingText(p) && h("p", { class: "dim" }, servingText(p)),
     last.taken.map((t) => h("p", {}, last.used ? "Use the one " : `Take ${num(t.qty, 2)} `, datedAs(t))), stock,
     h("div", { class: "row" }, btn("Undo", undoLast), last.used ? btn("Use more", () => askAmount(last.product)) : btn("Take another", () => onScan(last.code)),
       !last.used && btn("I only used part", async () => { const { product } = await api(`txns/${last.txn}/undo`, "POST"); last = null; await render(); await askAmount(product); })));
@@ -319,7 +320,7 @@ async function askAmount(p) {
   };
   const open = p.lots[0] ? p.lots[0].qty % 1 : 0;  // what's left of the package in use
   draw();
-  show(h("h1", {}, "How much did you use?"), h("p", {}, [p.brand, p.name].filter(Boolean).join(" "), h("span", { class: "dim" }, ` · ${stockText(p)} in storage`)),
+  show(h("h1", {}, "How much did you use?"), h("p", {}, [p.brand, p.name].filter(Boolean).join(" "), h("span", { class: "dim" }, ` · ${stockText(p)} in storage`)), servingText(p) && h("p", {}, servingText(p)),
     units, missing, h("div", { class: "amount" }, amount, quick), after,
     h("div", { class: "row" }, btn("Check out", () => use(Number(amount.value), unit), "main"), open > 0.004 && open < 0.996 && btn("The open package is empty", () => use(open, "each")), btn("Cancel", close)));
 }
@@ -330,7 +331,7 @@ async function pickList() {
   const draw = () => {
     const words = find.toLowerCase().split(/\s+/), shown = all.filter((p) => words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
     list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => askAmount(p)) },
-      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · "))), h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, nextDate(p))))))
+      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · ")), servingText(p) && h("small", {}, servingText(p))), h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, nextDate(p))))))
       : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing is in storage.")]));
   };
   draw();
@@ -418,7 +419,7 @@ async function openItem(id) {
       }), p.rotate_days && btn("Rotated today", async () => { const r = await api(`lots/${l.id}/rotate`, "POST"); toast(`Next rotation ${showDate(r.due_on)}`); await openItem(id); })));
   });
   show(h("h1", {}, p.name), h("p", { class: "dim" }, [p.brand, p.size, CATS[p.category]].filter(Boolean).join(" · ")),
-    p.kcal != null && h("p", {}, `Per serving: ${num(p.kcal)} kcal, ${num(p.protein, 1)} g protein, ${num(p.carbs, 1)} g carbs, ${num(p.fat, 1)} g fat. ${p.servings ? num(p.servings, 1) + " servings each." : ""}`),
+    p.kcal != null && h("p", {}, `Per serving${p.serving ? ` of ${p.serving}` : ""}: ${num(p.kcal)} kcal, ${num(p.protein, 1)} g protein, ${num(p.carbs, 1)} g carbs, ${num(p.fat, 1)} g fat. ${p.servings ? num(p.servings, 1) + " servings each." : ""}`),
     p.notes && h("p", {}, p.notes),
     h("h2", {}, `In storage: ${stockText(p)}`), lots.length ? h("ul", { class: "list" }, lots) : h("p", { class: "dim" }, "None right now."),
     h("p", { class: "dim" }, "Barcodes: " + p.codes.map((c) => c.code + (c.qty !== 1 ? ` (${num(c.qty, 1)} per scan)` : "")).join(", ")),
@@ -429,7 +430,7 @@ async function openItem(id) {
 }
 
 const FIELDS = {  // the essentials, then what's tucked away
-  food: [[["servings", "Servings per package"], ["kcal", "Calories per serving"]],
+  food: [[["serving_size", "Serving size, such as 1/4 cup (45 g)", "text"], ["servings", "Servings per package"], ["kcal", "Calories per serving"]],
     [["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["serving_cups", "Cups per serving (¼ = 0.25)"], "weight"]],
   water: [["volume"], []],
   medicine: [[["servings", "Tablets or doses per package"]], []],
@@ -493,7 +494,7 @@ async function editItem(p, code, due_on) {
     const body = { category: v.category, bulk: bulk.checked, packaging: pack.value, shelf_months: months(v.shelf_years), warn: {},
       net_g: measures.weight.get(), weight_unit: measures.weight.unit(), gallons: measures.volume.get(), volume_unit: measures.volume.unit() };
     for (const k in warn) if (!warn[k].usual.checked) body.warn[k] = warn[k].read();
-    for (const k of ["name", "brand", "size", "notes", "caliber"]) body[k] = v[k] ?? "";
+    for (const k of ["name", "brand", "size", "serving_size", "notes", "caliber"]) body[k] = v[k] ?? "";
     for (const k of ["servings", "serving_cups", "kcal", "protein", "carbs", "fat", "rounds", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
     if (!body.name.trim()) throw new Error("Give the item a name");
     if (p.id) { await api("products/" + p.id, "PUT", body); toast("Saved"); return openItem(p.id); }

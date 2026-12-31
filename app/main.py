@@ -119,6 +119,7 @@ class ProductIn(BaseModel):
     weight_unit: Literal["", "lb", "oz", "g", "kg"] = ""  # how net_g and gallons were typed in
     volume_unit: Literal["", "gal", "qt", "fl oz", "L", "ml"] = ""
     serving_cups: Amount | None = None
+    serving_size: Text = ""
     bulk: bool = False
     rounds: Annotated[int, Field(ge=0, le=10**7)] | None = None
     caliber: Text = ""
@@ -220,6 +221,8 @@ def get_or_404(c, table, id_):
 def product_values(p: ProductIn) -> dict:
     data = p.model_dump()
     data["warn"] = json.dumps(data["warn"])
+    if data["serving_cups"] is None:
+        data["serving_cups"] = units.cups(data["serving_size"])
     if data["net_g"] is None and data["category"] in ("food", "other"):
         data["net_g"] = units.weight_g(data["size"])
     return data
@@ -262,6 +265,7 @@ def product_view(c, id_) -> dict:
     p["warn"] = json.loads(p["warn"])
     p["qty"] = sum(l["qty"] for l in p["lots"])
     p["units"] = units.per_package(p)
+    p["serving"] = units.serving(p)
     return p
 
 
@@ -364,7 +368,7 @@ def products():
         for r in c.execute(f"""SELECT p.id, p.category, p.rotate_days, p.warn, l.due_on, {inventory.ENDS} AS ends_on
                                FROM lots l JOIN products p ON p.id=l.product_id WHERE l.qty>0"""):
             found.setdefault(r["id"], set()).update(inventory.tags(r, inventory.warn_settings(s, r), today))
-        return [{**dict(r), "warn": json.loads(r["warn"]), "tags": [t for t in inventory.TAGS if t in found.get(r["id"], ())]} for r in c.execute(
+        return [{**dict(r), "warn": json.loads(r["warn"]), "serving": units.serving(r), "tags": [t for t in inventory.TAGS if t in found.get(r["id"], ())]} for r in c.execute(
             f"""SELECT p.*, COALESCE(SUM(l.qty),0) AS qty, MIN(CASE WHEN l.qty>0 THEN {inventory.LAST} END) AS next_due,
                       {inventory.ENDS} IS NOT NULL AS next_is_shelf_life  -- SQLite takes this from the MIN row
                FROM products p LEFT JOIN lots l ON l.product_id=p.id GROUP BY p.id ORDER BY p.name COLLATE NOCASE""")]

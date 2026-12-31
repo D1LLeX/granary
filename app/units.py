@@ -28,6 +28,17 @@ def say(amount: float, unit: str) -> str:
     return f"{amount:g} {NAMES[unit][amount != 1]}"
 
 
+def serving(p) -> str:
+    """The label's serving size, or one worked out from the cups and weight."""
+    if p["serving_size"] or p["category"] != "food":
+        return p["serving_size"]
+    cups = p["serving_cups"] and f"{ {.25: '1/4', .33: '1/3', .5: '1/2', .67: '2/3', .75: '3/4'}.get(round(p['serving_cups'], 2), format(p['serving_cups'], '.3g'))} cup{'s' * (p['serving_cups'] > 1)}"
+    grams = p["net_g"] / p["servings"] if p["net_g"] and p["servings"] else 0
+    metric = p["weight_unit"] in ("g", "kg")
+    weight = grams and (f"{grams:.0f} g" if metric else f"{grams / GRAMS['oz']:.2g} oz")
+    return f"{cups} (about {weight})" if cups and weight else cups or (f"about {weight}" if weight else "")
+
+
 def weight_g(size: str) -> float | None:
     """Net weight from a package size such as "5 lb" or "15 oz (425 g)". Not fluid ounces or multipacks."""
     if re.search(r"\d\s*[x×*]\s*\d", size, re.I):
