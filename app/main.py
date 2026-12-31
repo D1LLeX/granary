@@ -1,6 +1,7 @@
 import base64
 import csv
 import io
+import json
 import logging
 import os
 import re
@@ -19,7 +20,7 @@ import segno
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from . import __version__, alerts, backups, codes, db, inventory, lookup, scheduler, units
 
@@ -88,6 +89,16 @@ Packaging = Literal["", "original", "mylar", "mylar_o2", "vacuum", "can", "other
 Months = Annotated[int, Field(gt=0, le=1200)]
 
 
+Kind = Literal["best_by", "shelf_life", "expires", "rotate"]
+
+
+class Warn(BaseModel):
+    alert: bool
+    days: Annotated[list[Annotated[int, Field(ge=0, le=3650)]], Field(min_length=1, max_length=10),
+                    AfterValidator(lambda v: sorted(set(v), reverse=True))]
+    soon: Annotated[int, Field(ge=0, le=3650)]
+
+
 class ProductIn(BaseModel):
     name: Name
     brand: Text = ""
@@ -108,6 +119,7 @@ class ProductIn(BaseModel):
     shelf_months: Months | None = None
     rotate_days: Days | None = None
     min_qty: Amount | None = None
+    warn: dict[Kind, Warn] = {}  # only what differs from the defaults in Settings
     notes: Text = ""
 
 
@@ -165,9 +177,9 @@ class SettingsIn(BaseModel):
     water_gal_per_person: Annotated[float, Field(ge=0, le=100)] | None = None
     goal_food_days: Annotated[int, Field(ge=0, le=36500)] | None = None
     goal_water_days: Annotated[int, Field(ge=0, le=36500)] | None = None
-    alert_days: Annotated[list[Annotated[int, Field(ge=0, le=3650)]], Field(min_length=1, max_length=10)] | None = None
+    alerts_on: bool | None = None
+    warn: dict[Kind, Warn] | None = None
     alert_time: Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] | None = None
-    food_warnings: Literal["both", "best_by", "shelf_life"] | None = None
     online_lookup: bool | None = None
     ntfy_url: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^https?://\S+$")] | None = None
     ntfy_topic: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[-_A-Za-z0-9]{0,64}$")] | None = None
@@ -200,6 +212,7 @@ def get_or_404(c, table, id_):
 
 def product_values(p: ProductIn) -> dict:
     data = p.model_dump()
+    data["warn"] = json.dumps(data["warn"])
     if data["net_g"] is None and data["category"] in ("food", "other"):
         data["net_g"] = units.weight_g(data["size"])
     return data
@@ -236,6 +249,10 @@ def product_view(c, id_) -> dict:
             l.due_on, l.added_on, l.location_id, loc.name AS location FROM lots l JOIN products p ON p.id=l.product_id
            LEFT JOIN locations loc ON loc.id=l.location_id
            WHERE product_id=? AND qty>0 ORDER BY {inventory.LAST} IS NULL, {inventory.LAST}, l.due_on""", (id_,))]
+    warn = inventory.warn_settings(db.get_settings(c), p)
+    for l in p["lots"]:
+        l["tags"] = inventory.tags({**p, **l}, warn, date.today())
+    p["warn"] = json.loads(p["warn"])
     p["qty"] = sum(l["qty"] for l in p["lots"])
     p["units"] = units.per_package(p)
     return p
@@ -254,7 +271,7 @@ def summary():
         out = inventory.summary(c)
         s = db.get_settings(c)
     out["problems"] = [f"Alerts aren't being sent. {s[f'{ch}_error']}"
-                       for ch in alerts.channels(s) if s.get(f"{ch}_error")]
+                       for ch in alerts.channels(s) if s["alerts_on"] and s.get(f"{ch}_error")]
     if s.get("backup_error"):
         out["problems"].append(f"Backups aren't working. {s['backup_error']}")
     return out
@@ -336,7 +353,11 @@ def revise(txn: str, body: ReviseIn):
 @app.get("/api/products")
 def products():
     with db.connect() as c:
-        return [dict(r) for r in c.execute(
+        s, today, found = db.get_settings(c), date.today(), {}
+        for r in c.execute(f"""SELECT p.id, p.category, p.rotate_days, p.warn, l.due_on, {inventory.ENDS} AS ends_on
+                               FROM lots l JOIN products p ON p.id=l.product_id WHERE l.qty>0"""):
+            found.setdefault(r["id"], set()).update(inventory.tags(r, inventory.warn_settings(s, r), today))
+        return [{**dict(r), "warn": json.loads(r["warn"]), "tags": [t for t in inventory.TAGS if t in found.get(r["id"], ())]} for r in c.execute(
             f"""SELECT p.*, COALESCE(SUM(l.qty),0) AS qty, MIN(CASE WHEN l.qty>0 THEN {inventory.LAST} END) AS next_due,
                       {inventory.ENDS} IS NOT NULL AS next_is_shelf_life  -- SQLite takes this from the MIN row
                FROM products p LEFT JOIN lots l ON l.product_id=p.id GROUP BY p.id ORDER BY p.name COLLATE NOCASE""")]
@@ -457,9 +478,9 @@ def read_settings():
 @app.put("/api/settings")
 def write_settings(body: SettingsIn):
     values = body.model_dump(exclude_none=True)
-    if "alert_days" in values:
-        values["alert_days"] = sorted(set(values["alert_days"]), reverse=True)
     with db.connect() as c:
+        if "warn" in values:
+            values["warn"] = {**db.get_settings(c)["warn"], **values["warn"]}
         db.put_settings(c, values)
         return settings_view(db.get_settings(c))
 
@@ -546,16 +567,18 @@ def export():
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["name", "brand", "category", "size", "qty", "due_on", "packaging", "shelf_life_ends", "location", "servings_per_unit", "kcal_per_serving",
-                "protein_g", "carbs_g", "fat_g", "gallons_per_unit", "rounds_per_unit", "caliber", "notes"])
+                "protein_g", "carbs_g", "fat_g", "gallons_per_unit", "rounds_per_unit", "caliber", "notes", "tags"])
 
     def safe(v):  # stop spreadsheets running text that looks like a formula
         return "'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" and v else v
     with db.connect() as c:
+        s = db.get_settings(c)
         for r in c.execute(f"""SELECT p.name,p.brand,p.category,p.size,l.qty,l.due_on,l.packaging,{inventory.ENDS},loc.name,p.servings,p.kcal,p.protein,
-                              p.carbs,p.fat,p.gallons,p.rounds,p.caliber,p.notes FROM lots l
+                              p.carbs,p.fat,p.gallons,p.rounds,p.caliber,p.notes,p.warn,p.rotate_days,{inventory.ENDS} AS ends_on FROM lots l
                               JOIN products p ON p.id=l.product_id LEFT JOIN locations loc ON loc.id=l.location_id
                               WHERE l.qty>0 ORDER BY p.category,p.name,{inventory.LAST}"""):
-            w.writerow([safe(v) for v in r])
+            tags = inventory.tags(r, inventory.warn_settings(s, r), date.today())
+            w.writerow([safe(v) for v in tuple(r)[:-3]] + ["; ".join(tags)])
     return Response(out.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="granary-{date.today()}.csv"'})
 

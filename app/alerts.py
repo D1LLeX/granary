@@ -126,13 +126,19 @@ def pending(c, s: dict, channel: str, today: date) -> list[dict]:
             for r in c.execute("SELECT * FROM notified WHERE channel=?", (channel,))}
     out = []
     for r in c.execute(f"""SELECT l.id, l.qty, l.due_on, l.packed_on, {inventory.ENDS} AS ends_on,
-                          p.name, p.brand, p.category, p.rotate_days, loc.name AS location
+                          p.name, p.brand, p.category, p.rotate_days, p.warn, loc.name AS location
                           FROM lots l JOIN products p ON p.id=l.product_id
                           LEFT JOIN locations loc ON loc.id=l.location_id
                           WHERE l.qty>0 ORDER BY p.name"""):
-        for kind, on in inventory.warnings_for(r, s["food_warnings"]):
-            left = (date.fromisoformat(on) - today).days
-            crossed = [t for t in s["alert_days"] if left <= t]
+        warn, dates = inventory.warn_settings(s, r), inventory.dates_of(r)
+        for kind, on in dates.items():
+            if not warn[kind]["alert"]:
+                continue
+            if kind == "best_by" and "shelf_life" in dates and (
+                    on < r["packed_on"] or (on == dates["shelf_life"] and warn["shelf_life"]["alert"])):
+                continue  # had already passed when it was packed away, or is the same day as the shelf life alert
+            left = inventory.days_left(on, today)
+            crossed = [t for t in warn[kind]["days"] if left <= t]
             if crossed and (r["id"], on, min(crossed)) not in sent:
                 out.append({**dict(r), "kind": kind, "due_on": on, "left": left, "crossed": crossed})
     return sorted(out, key=lambda i: i["due_on"])
@@ -160,7 +166,7 @@ def run(today: date | None = None) -> dict:
     results = {}
     with db.connect() as c:
         s = db.get_settings(c)
-        todo = {ch: pending(c, s, ch, today) for ch in channels(s)}
+        todo = {ch: pending(c, s, ch, today) for ch in channels(s)} if s["alerts_on"] else {}
     for ch, items in todo.items():
         error = ""
         if items:

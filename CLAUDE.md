@@ -30,7 +30,9 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 ## Rules that aren't obvious
 - **Stock lives in lots** (item + place + dates + packaging). Every change is an `events` row; one scan shares a `txn`, which is what undo reverses. Change stock through `inventory.py` only.
 - **`due_on` means "best by"; "expires" for medicine; "rotate by" when the product has `rotate_days`.**
-- **Shelf life is separate, and only for food and other items that aren't rotated:** `packed_on` + `shelf_months` on the lot, worked out by `inventory.ENDS`. When it's set, it decides what to use first and what counts as past. The product's `packaging` and `shelf_months` are only the defaults for new lots. `inventory.warnings_for` decides which dates to warn about.
+- **Shelf life is separate, and only for food and other items that aren't rotated:** `packed_on` + `shelf_months` on the lot, worked out by `inventory.ENDS`. When it's set, it decides what to use first and what counts as past. The product's `packaging` and `shelf_months` are only the defaults for new lots.
+- **Alert settings are kept per kind of date** (`best_by`, `shelf_life`, `expires`, `rotate`): defaults in the `warn` setting, and only the differences in a product's `warn`. Read them through `inventory.warn_settings`.
+- **Tags are worked out from the dates** in `inventory.tags`, never stored. They don't depend on alerts being on.
 - **Quantities are always in packages**, and can be fractions: a cup from a 5 lb bag is 0.08. Convert through `units.per_package`; never store cups or pounds as stock.
 - **Macros are per serving**; `servings` is per package. Unknown is NULL, never 0, so incomplete items can be flagged.
 - Barcodes are stored in one canonical form (`codes.normalise`): UPC-A where possible. UPC-E is expanded.

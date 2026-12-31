@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS products (
   packaging TEXT NOT NULL DEFAULT '',                            -- usual packaging and shelf life,
   shelf_months INTEGER,                                          -- copied to new lots
   rotate_days INTEGER, min_qty REAL,
+  warn TEXT NOT NULL DEFAULT '{}',                               -- JSON: this item's own alert settings
   notes TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'manual');
 CREATE TABLE IF NOT EXISTS codes (
@@ -66,9 +67,10 @@ DEFAULTS = {
     "water_gal_per_person": 1.0,
     "goal_food_days": 0,  # 0 = no goal
     "goal_water_days": 0,
-    "alert_days": [60, 30, 7, 0],
     "alert_time": "08:00",
-    "food_warnings": "both",  # for lots with both dates: both, best_by or shelf_life
+    "alerts_on": True,
+    # For each kind of date: send alerts, how many days before, and when to tag it as approaching.
+    "warn": {k: {"alert": True, "days": [60, 30, 7, 0], "soon": 60} for k in ("best_by", "shelf_life", "expires", "rotate")},
     "online_lookup": True,
     "ntfy_url": "https://ntfy.sh",
     "ntfy_topic": "",
@@ -117,7 +119,7 @@ def init():
         c.executemany("UPDATE products SET net_g=? WHERE id=?", [
             (units.weight_g(size), id_) for id_, size in c.execute("SELECT id, size FROM products WHERE category IN ('food','other')").fetchall()])
     if version in (1, 2):  # 0.4: best by and shelf life are separate dates
-        for sql in ("products ADD COLUMN packaging TEXT NOT NULL DEFAULT ''", "lots ADD COLUMN packaging TEXT NOT NULL DEFAULT ''",
+        for sql in ("products ADD COLUMN warn TEXT NOT NULL DEFAULT '{}'", "products ADD COLUMN packaging TEXT NOT NULL DEFAULT ''", "lots ADD COLUMN packaging TEXT NOT NULL DEFAULT ''",
                     "lots ADD COLUMN packed_on TEXT", "lots ADD COLUMN shelf_months INTEGER"):
             c.execute(f"ALTER TABLE {sql}")
         # A date that is exactly check-in plus the usual shelf life was Granary's estimate, not one from the package.
@@ -127,6 +129,12 @@ def init():
                                    WHERE p.id=product_id AND p.rotate_days IS NULL AND p.category IN ('food','other'))""")
         c.execute("ALTER TABLE products RENAME COLUMN shelf_days TO shelf_months")
         c.execute("UPDATE products SET shelf_months=max(1, round(shelf_months/30.4375)) WHERE shelf_months IS NOT NULL")
+        old = c.execute("SELECT value FROM settings WHERE key='alert_days'").fetchone()
+        if old:  # one list of days used to cover every kind of date
+            days = json.loads(old[0])
+            c.execute("INSERT OR REPLACE INTO settings VALUES ('warn',?)",
+                      (json.dumps({k: {"alert": True, "days": days, "soon": max(days)} for k in DEFAULTS["warn"]}),))
+            c.execute("DELETE FROM settings WHERE key='alert_days'")
     c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()
     c.close()

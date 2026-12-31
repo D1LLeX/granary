@@ -30,11 +30,12 @@ curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | su
 - **Check in and out by barcode.** Any USB barcode reader that acts as a keyboard works, which is most of them. There's nothing to set up.
 - **Fills in calories and macros** from [Open Food Facts](https://world.openfoodfacts.org), and medicine names from [openFDA](https://open.fda.gov). Each product is looked up once, then works offline.
 - **Days of food and water** for your household. The defaults are 2,000 calories for adults, 1,000 for young children, and 1 gallon of water each per day. You can change them all.
-- **Expiration and rotation warnings** for food, medicine, water, fuel, batteries and anything else that goes stale, by [Gmail](docs/gmail.md) or [ntfy](https://ntfy.sh) phone notification.
+- **Tags** show what is approaching or past its best by date, approaching the end of its shelf life, or expired.
+- **Expiration and rotation alerts**, set your way for everything or for a single item, for food, medicine, water, fuel, batteries and anything else that goes stale, by [Gmail](docs/gmail.md) or [ntfy](https://ntfy.sh) phone notification.
 - **Use part of a package.** Take a cup of rice out of a 5 lb bag, by cups, servings, weight, gallons or rounds. Pick items from a list if there's no barcode handy.
 - **Shopping list.** Set minimums for items and goals such as 90 days of food, and see what's still needed. Print it or send it to yourself.
 - **Nightly backups** you can restore from the screen.
-- **Best by date and shelf life.** Rice in Mylar with an O2 absorber outlasts its best by date by many years. Record the packaging and an approximate shelf life for each batch, and get warned about either date or both. The shelf life is your estimate; Granary doesn't judge whether food is safe.
+- **Best by date and shelf life.** Rice in Mylar with an O2 absorber outlasts its best by date by many years. Record the packaging and an approximate shelf life for each batch, and get alerts for either date, both, or neither. The shelf life is your estimate; Granary doesn't judge whether food is safe.
 - **Uses up first what runs out of time first.** Checking out tells you which one to take, and from where.
 - **Prints barcode and QR labels** for things without one, such as buckets of rice or water jugs.
 - **Cases:** one barcode can count as 12 cans.
@@ -70,7 +71,7 @@ cd /opt/granary && sudo docker compose down -v && cd / && sudo rm -r /opt/granar
 
 ## More
 
-- [Set up Gmail warnings](docs/gmail.md)
+- [Set up Gmail alerts](docs/gmail.md)
 - [Roadmap](docs/roadmap.md): Raspberry Pi kiosk, meal suggestions
 - [Working on the code](CLAUDE.md)
 

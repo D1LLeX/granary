@@ -25,6 +25,34 @@ const dateName = (p) => p.rotate_days ? "Rotate by" : p.category === "medicine" 
 const years = (months) => months ? Math.round(months / 12 * 100) / 100 : null;
 const months = (y) => Number(y) > 0 ? Math.max(1, Math.round(Number(y) * 12)) : null;
 const nextDate = (p) => p.next_due ? (p.next_is_shelf_life ? "Good to " : "") + showDate(p.next_due) : "";
+const tagList = (tags) => tags.length > 0 && h("span", { class: "tags" }, tags.map((t) => h("span", { class: `tag ${t === "Expired" ? "bad" : "soon"}` }, t)));
+// Collapsible group. `info` shows what's inside while it's closed. Stays open or closed when the screen redraws.
+const opened = {};
+function section(key, title, info, open, ...kids) {
+  const say = () => typeof info === "function" ? info() : info, hint = h("span", { class: "dim" }, say());
+  const d = h("details", { onchange: () => { hint.textContent = say(); }, open: opened[key] ?? open }, h("summary", {}, h("b", {}, title), hint), h("div", { class: "inside" }, ...kids));
+  $("summary", d).addEventListener("click", () => { opened[key] = !d.open; });
+  return d;
+}
+const list = (...parts) => parts.filter(Boolean).join(" · ");
+const datesInfo = (kind, due, ends) => list(due && `${kind} ${showDate(due)}`, ends && `Good to ${showDate(ends)}`) || "Not set";
+
+// When to alert and tag, for one kind of date. Used in Settings and on each item.
+const KINDS = { best_by: "Best by date", shelf_life: "End of shelf life", expires: "Medicine expiration", rotate: "Rotation" };
+const warnText = (w) => w.alert ? `Alert ${w.days.join(", ")} days before` : "No alerts";
+function warnFields(kind, w) {
+  const on = h("input", { type: "checkbox", checked: w.alert }), days = h("input", { value: w.days.join(", ") }), soon = h("input", { type: "number", min: 0, value: w.soon });
+  return {
+    el: h("div", {}, h("label", { class: "check" }, on, "Send alerts"), h("div", { class: "fields" }, field("Alert this many days before (0 = on the day)", days),
+      field(kind === "rotate" ? "Show on Supplies this many days before" : "Tag as approaching this many days before", soon))),
+    read: () => {
+      const list = days.value.split(/[\s,]+/).filter(Boolean).map(Number);
+      if (!list.length || list.some((n) => !Number.isInteger(n) || n < 0)) throw new Error(`${KINDS[kind]}: enter days as whole numbers, such as 60, 30, 7, 0`);
+      if (soon.value === "") throw new Error(`${KINDS[kind]}: enter how many days before`);
+      return { alert: on.checked, days: list, soon: Number(soon.value) };
+    },
+  };
+}
 const packSelect = (value) => h("select", {}, Object.entries(PACKAGING).map(([k, t]) => h("option", { value: k, selected: k === (value ?? "") }, t)));
 
 // "2.92 (about 146 servings)" once a package has been opened.
@@ -191,11 +219,11 @@ function datePicker() {
 
 function shelfLife() {
   const other = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", value: years(last.shelf_months) ?? "", onchange: guard((e) => revise({ shelf_months: months(e.target.value) })) });
-  return [h("h2", {}, "Packaging"), h("div", { class: "row" }, Object.entries(PACKAGING).slice(1).map(([k, t]) => btn(t, () => revise({ packaging: last.packaging === k ? "" : k }), "", { "aria-pressed": String(last.packaging === k) }))),
-    h("h2", {}, "Approximate shelf life ", h("span", { class: "soon" }, last.ends_on ? `Good to ${showDate(last.ends_on)}` : "Not set")),
+  return [h("h2", {}, "Approximate shelf life ", h("span", { class: "soon" }, last.ends_on ? `Good to ${showDate(last.ends_on)}` : "Not set")),
     h("div", { class: "row" }, [1, 2, 5, 10, 25].map((y) => btn(`${y} year${y > 1 ? "s" : ""}`, () => revise({ shelf_months: y * 12 }), "", { "aria-pressed": String(last.shelf_months === y * 12) })),
       field("Years", other), last.shelf_months && btn("Not set", () => revise({ shelf_months: null })))];
 }
+const packButtons = () => h("div", { class: "row" }, Object.entries(PACKAGING).slice(1).map(([k, t]) => btn(t, () => revise({ packaging: last.packaging === k ? "" : k }), "", { "aria-pressed": String(last.packaging === k) })));
 const datedAs = (t) => [t.due_on ? "dated " : t.ends_on ? "good to " : "with ", h("b", {}, t.due_on || t.ends_on ? showDate(t.due_on ?? t.ends_on) : "no date"),
   t.due_on && t.ends_on && `, good to ${showDate(t.ends_on)}`, t.packaging && `, ${PACKAGING[t.packaging]},`, t.location && ` from ${t.location}`];
 
@@ -222,7 +250,9 @@ function resultCard() {
   return h("div", { class: "panel result in" }, name,
     h("p", {}, `Added ${num(last.qty, 1)}. `, facts.length ? `Each has ${facts.join(", ")}.` : h("span", { class: "soon" }, p.category === "food" ? "No nutrition facts found; add them so it counts." : "")), stock,
     h("div", { class: "row" }, btn("Undo", undoLast), [1, 5, 10].map((n) => btn(`Add ${n} more`, () => onScan(last.code, { qty: n }))), btn("Edit item", () => openItem(p.id))),
-    h("h2", {}, dateName(p), " ", h("span", { class: "soon" }, showDate(last.due_on))), datePicker(), hasShelfLife(p) && shelfLife());
+    section("scan-dates", hasShelfLife(p) ? "Best by and shelf life" : dateName(p), datesInfo(dateName(p), last.due_on, last.ends_on), true,
+      h("h2", {}, dateName(p), " ", h("span", { class: "soon" }, showDate(last.due_on))), datePicker(), hasShelfLife(p) && shelfLife()),
+    hasShelfLife(p) && section("scan-storage", "Packaging", PACKAGING[last.packaging], false, packButtons()));
 }
 
 // Check out part of a package. Works by touch alone: the buttons add up.
@@ -324,20 +354,22 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 // --- Items -------------------------------------------------------------------
-let filter = "all", search = "";
+let filter = "all", search = "", tag = "";
 async function items() {
   const all = await api("products");
-  const list = h("ul", { class: "list panel" });
+  const list = h("ul", { class: "list panel" }), tags = [...new Set(all.flatMap((p) => p.tags))].sort();
+  if (!tags.includes(tag)) tag = "";
   const draw = () => {
     const words = search.toLowerCase().split(/\s+/);
-    const shown = all.filter((p) => (filter === "all" || p.category === filter) && words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
+    const shown = all.filter((p) => (filter === "all" || p.category === filter) && (!tag || p.tags.includes(tag)) && words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
     list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(p.id)) },
-      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · "))),
+      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · ")), tagList(p.tags)),
       h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, nextDate(p)))))) : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing here yet. Scan something in to start.")]));
   };
   draw();
   return [
     h("div", { class: "row" }, Object.entries({ all: "All", ...CATS }).map(([k, t]) => btn(t, () => { filter = k; render(); }, "", { "aria-pressed": String(filter === k) }))),
+    tags.length > 0 && h("div", { class: "row" }, tags.map((t) => btn(`${t} (${all.filter((p) => p.tags.includes(t)).length})`, () => { tag = tag === t ? "" : t; render(); }, "", { "aria-pressed": String(tag === t) }))),
     h("div", { class: "fields" }, field("Search", h("input", { type: "search", value: search, oninput: (e) => { search = e.target.value; draw(); } }))),
     list, h("div", { class: "row" }, btn("Add item", () => editItem({ category: filter === "all" ? "food" : filter }, null), "main"), h("a", { class: "btn", href: "/api/export.csv" }, "Export spreadsheet")),
   ];
@@ -357,8 +389,10 @@ async function openItem(id) {
     const qty = h("input", { type: "number", min: 0, step: "any", value: l.qty }), due = h("input", { type: "date", value: l.due_on ?? "" });
     const loc = h("select", {}, h("option", { value: "" }, "Not set"), places.map((x) => h("option", { value: x.id, selected: x.id === l.location_id }, x.name)));
     const pack = packSelect(l.packaging), life = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", value: years(l.shelf_months) ?? "" }), from = h("input", { type: "date", value: l.packed_on ?? l.added_on });
-    return h("li", { class: "lot" }, field("Quantity", qty), field(dateName(p), due), field("Stored in", loc),
-      hasShelfLife(p) && [field("Packaging", pack), field("Shelf life (years)", life), field("Counted from", from), l.ends_on && h("p", { class: "dim" }, `Good to about ${showDate(l.ends_on)}`)],
+    return h("li", { class: "lot" }, tagList(l.tags), field("Quantity", qty),
+      section(`dates-${l.id}`, hasShelfLife(p) ? "Best by and shelf life" : dateName(p), datesInfo(dateName(p), l.due_on, l.ends_on), false, h("div", { class: "fields" }, field(dateName(p), due),
+        hasShelfLife(p) && [field("Shelf life (years)", life), field("Counted from", from)])),
+      section(`storage-${l.id}`, "Storage", list(l.location ?? "Place not set", l.packaging && PACKAGING[l.packaging]), false, h("div", { class: "fields" }, field("Stored in", loc), hasShelfLife(p) && field("Packaging", pack))),
       h("div", { class: "row" }, btn("Save", async () => {
         if (qty.value === "") throw new Error("Enter a quantity");
         await api("lots/" + l.id, "PUT", { qty: Number(qty.value), due_on: due.value || null, location_id: Number(loc.value) || null,
@@ -376,22 +410,35 @@ async function openItem(id) {
       btn("Delete", async () => { if (confirm(`Delete ${p.name} and its history?`)) { await api("products/" + p.id, "DELETE"); last = null; close(); } }, "danger")));
 }
 
-const FIELDS = {
-  food: [["servings", "Servings per package"], ["serving_cups", "Cups per serving (¼ = 0.25)"], ["net_lb", "Package weight (lb)"], ["kcal", "Calories per serving"], ["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["shelf_years", "Approximate shelf life (years)"]],
-  water: [["gallons", "Gallons per container"]],
-  medicine: [["servings", "Tablets or doses per package"], ["shelf_years", "Usual time until it expires (years)"]],
-  ammo: [["caliber", "Caliber", "text"], ["rounds", "Rounds per box"]],
-  other: [["net_lb", "Package weight (lb)"], ["gallons", "Gallons per container"], ["shelf_years", "Approximate shelf life (years)"]],
+const FIELDS = {  // the essentials, then what's tucked away
+  food: [[["servings", "Servings per package"], ["kcal", "Calories per serving"]],
+    [["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["serving_cups", "Cups per serving (¼ = 0.25)"], ["net_lb", "Package weight (lb)"]]],
+  water: [[["gallons", "Gallons per container"]], []],
+  medicine: [[["servings", "Tablets or doses per package"]], []],
+  ammo: [[["caliber", "Caliber", "text"], ["rounds", "Rounds per box"]], []],
+  other: [[], [["net_lb", "Package weight (lb)"], ["gallons", "Gallons per container"]]],
 };
-function editItem(p, code, due_on) {
+async function editItem(p, code, due_on) {
+  const [s, places] = await Promise.all([api("settings"), loadPlaces()]);
   // Keep typed values when the category changes.
   const v = { ...p, net_lb: p.net_g ? Math.round(p.net_g / 453.59237 * 1000) / 1000 : null, shelf_years: years(p.shelf_months), due_on };
-  const pack = packSelect(p.packaging);
-  const bulk = h("input", { type: "checkbox", checked: !!p.bulk });
+  if (!p.id) for (const k in opened) if (k.startsWith("form-")) delete opened[k];  // a new item starts tidy
+  const pack = packSelect(p.packaging), bulk = h("input", { type: "checkbox", checked: !!p.bulk });
+  const where = h("select", {}, places.map((l) => h("option", { value: l.id, selected: l.id === place }, l.name)));
   const inputs = {};
   const input = (k, label, type = "number", cls = "") => field(label, inputs[k] = h("input", { type, value: v[k] ?? "", ...(type === "number" && { min: 0, step: "any", inputmode: "decimal" }) }), cls);
+  const warn = Object.fromEntries(Object.keys(KINDS).map((k) => {
+    const own = p.warn?.[k], fields = warnFields(k, own ?? s.warn[k]);
+    const usual = h("input", { type: "checkbox", checked: !own, onchange: () => { fields.el.hidden = usual.checked; } });
+    fields.el.hidden = !own;
+    return [k, { usual, read: fields.read, el: h("div", { class: "group" }, h("h2", {}, KINDS[k]), h("label", { class: "check" }, usual, "Use my default: ", warnText(s.warn[k]).toLowerCase()), fields.el) }];
+  }));
+  const val = (k) => inputs[k]?.value ?? v[k];
   const draw = () => {
     for (const k in inputs) { v[k] = inputs[k].value; delete inputs[k]; }
+    const cat = v.category, keeps = ["food", "other"].includes(cat), dated = keeps || cat === "medicine", [main, extra] = FIELDS[cat];
+    const kinds = () => Number(inputs.rotate_days?.value) ? ["rotate"] : cat === "medicine" ? ["expires"] : keeps ? ["best_by", "shelf_life"] : ["best_by"];
+    const showKinds = () => { for (const k in warn) warn[k].el.hidden = !kinds().includes(k); };
     show(h("h1", {}, p.id ? "Edit item" : "New item"), code && h("p", { class: "dim" }, "Barcode " + code), !p.id && !code && h("p", { class: "dim" }, "Granary will make a barcode and QR label for it."),
       h("div", { class: "fields" }, field("Type", h("select", { onchange: (e) => {
         // Suggest twice a year for stored water, and take the suggestion back if it isn't water.
@@ -400,27 +447,41 @@ function editItem(p, code, due_on) {
         if (!p.id && v.category === "water" && !r.value) r.value = 180;
         else if (!p.id && was === "water" && r.value === "180") r.value = "";
         draw();
-      } }, Object.entries(CATS).map(([k, t]) => h("option", { value: k, selected: k === v.category }, t)))),
-        input("name", "Name", "text", "wide"), input("brand", "Brand", "text"), input("size", "Package size", "text"),
-        FIELDS[v.category].map((f) => input(...f)), ["food", "other"].includes(v.category) && field("Packaging", pack), !p.id && ["food", "medicine", "other"].includes(v.category) && input("due_on", v.category === "medicine" ? "Expires" : "Best by", "date"), input("rotate_days", "Rotate every (days)"), input("min_qty", "Warn when fewer than"), input("notes", "Notes", "text", "wide")),
-      h("label", { class: "check" }, bulk, "Bulk item: ask how much was used when it's scanned out"),
-      p.id && ["food", "other"].includes(v.category) && h("p", { class: "dim" }, "Changing the packaging or shelf life here also updates stock that still has the old setting. To change one batch, use the fields under In storage."),
-      v.category === "other" && h("p", { class: "dim" }, "For fuel, batteries, bleach and anything else. Fill in \"Rotate every\" to be reminded to swap or refresh it."),
+      } }, Object.entries(CATS).map(([k, t]) => h("option", { value: k, selected: k === cat }, t)))),
+      input("name", "Name", "text", "wide"), input("brand", "Brand", "text"), input("size", "Package size", "text"), main.map((f) => input(...f))),
+      cat === "other" && h("p", { class: "dim" }, "For fuel, batteries, bleach and anything else. To be reminded to swap or refresh it, fill in \"Rotate every\" under Dates."),
+      extra.length > 0 && section("form-more", cat === "food" ? "Nutrition and measuring" : "Measuring", cat === "food" ? "Protein, carbs, fat, cups, weight" : "Weight, gallons", false, h("div", { class: "fields" }, extra.map((f) => input(...f)))),
+      section("form-dates", keeps ? "Best by and shelf life" : cat === "medicine" ? "Expiration" : "Dates and rotation",
+        () => list(!p.id && dated && val("due_on") && showDate(val("due_on")), dated && Number(val("shelf_years")) > 0 && `${val("shelf_years")} year${Number(val("shelf_years")) === 1 ? "" : "s"}`, Number(val("rotate_days")) > 0 && `Rotate every ${val("rotate_days")} days`) || "Not set", !!due_on,
+        h("div", { class: "fields" }, !p.id && dated && input("due_on", cat === "medicine" ? "Expires" : "Best by", "date"),
+          dated && input("shelf_years", cat === "medicine" ? "Usual time until it expires (years)" : "Approximate shelf life (years)"), input("rotate_days", "Rotate every (days)")),
+        p.id && keeps && h("p", { class: "dim" }, "Best by dates belong to each batch: see In storage. Changing the shelf life here also updates stock that still has the old one.")),
+      (keeps || !p.id) && section("form-storage", "Storage", () => list(!p.id && where.selectedOptions[0]?.text, keeps && pack.value && PACKAGING[pack.value]) || "Not set", false,
+        h("div", { class: "fields" }, !p.id && places.length > 0 && field("Stored in", where), keeps && field("Packaging", pack)),
+        p.id && h("p", { class: "dim" }, "Changing the packaging here also updates stock that still has the old one.")),
+      section("form-alerts", "Alerts and tags", () => Object.values(warn).some((w) => !w.usual.checked) ? "This item has its own settings" : "Using your defaults", false, Object.values(warn).map((w) => w.el)),
+      section("form-other", "Stock level and notes", () => list(Number(val("min_qty")) > 0 && `Keep at least ${val("min_qty")}`, bulk.checked && "Bulk", val("notes") && "Has notes"), false,
+        h("div", { class: "fields" }, input("min_qty", "Warn when fewer than"), input("notes", "Notes", "text", "wide")),
+        h("label", { class: "check" }, bulk, "Bulk item: ask how much was used when it's scanned out")),
       h("div", { class: "row" }, btn(p.id ? "Save" : "Save and check in 1", save, "main"), btn("Cancel", p.id ? () => openItem(p.id) : close)));
+    inputs.rotate_days.addEventListener("input", showKinds);
+    showKinds();
   };
   if (!p.id && v.category === "water") v.rotate_days = 180;
   const save = async () => {
     for (const k in inputs) v[k] = inputs[k].value;
-    const body = { category: v.category, bulk: bulk.checked, packaging: pack.value, shelf_months: months(v.shelf_years), net_g: Number(v.net_lb) ? Number(v.net_lb) * 453.59237 : null };
+    const body = { category: v.category, bulk: bulk.checked, packaging: pack.value, shelf_months: months(v.shelf_years), warn: {}, net_g: Number(v.net_lb) ? Number(v.net_lb) * 453.59237 : null };
+    for (const k in warn) if (!warn[k].usual.checked) body.warn[k] = warn[k].read();
     for (const k of ["name", "brand", "size", "notes", "caliber"]) body[k] = v[k] ?? "";
     for (const k of ["servings", "serving_cups", "kcal", "protein", "carbs", "fat", "gallons", "rounds", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
     if (!body.name.trim()) throw new Error("Give the item a name");
     if (p.id) { await api("products/" + p.id, "PUT", body); toast("Saved"); return openItem(p.id); }
-    const made = await api("products", "POST", { ...body, code });
+    const made = await api("products", "POST", { ...body, code }), due = inputs.due_on?.value;
+    if (where.value) { place = Number(where.value); localStorage.place = place; }
     dialog.close();
     mode = "in"; last = null;
-    await onScan(made.codes[0].code, v.due_on ? { due_on: v.due_on } : {});
-    if (v.due_on && last?.status === "in") last.dateChosen = true;  // keep it for the next one scanned
+    await onScan(made.codes[0].code, due ? { due_on: due } : {});
+    if (due && last?.status === "in") last.dateChosen = true;  // keep it for the next one scanned
   };
   draw();
 }
@@ -462,8 +523,7 @@ async function settings() {
   const groups = s.household.map((g) => ({ g, count: h("input", { type: "number", min: 0, value: g.count }), kcal: h("input", { type: "number", min: 0, step: 50, value: g.kcal }), label: h("input", { value: g.label }) }));
   const water = h("input", { type: "number", min: 0, step: "0.25", value: s.water_gal_per_person });
   const read = () => groups.map((x) => ({ label: x.label.value, count: Number(x.count.value), kcal: Number(x.kcal.value) }));
-  const days = h("input", { value: s.alert_days.join(", ") }), time = h("input", { type: "time", value: s.alert_time });
-  const which = h("select", {}, Object.entries({ both: "Best by and end of shelf life", best_by: "Best by only", shelf_life: "End of shelf life only" }).map(([k, t]) => h("option", { value: k, selected: k === s.food_warnings }, t)));
+  const alertsOn = h("input", { type: "checkbox", checked: s.alerts_on, onchange: guard(() => save({ alerts_on: alertsOn.checked })) }), warn = Object.fromEntries(Object.keys(KINDS).map((k) => [k, warnFields(k, s.warn[k])])), time = h("input", { type: "time", value: s.alert_time });
   const newPlace = h("input", { placeholder: "Basement shelf B" });
   const online = h("input", { type: "checkbox", checked: s.online_lookup, onchange: guard(() => save({ online_lookup: online.checked })) });
   const cid = h("input", { value: s.gmail_client_id }), secret = h("input", { type: "password", autocomplete: "off" }), to = h("input", { type: "email", value: s.gmail_to }), pasted = h("input", { placeholder: s.redirect_uri + "?state=…" });
@@ -485,12 +545,15 @@ async function settings() {
         if (!confirm(`Replace the inventory and settings with ${pick.value}? The current inventory is backed up first.`)) return;
         await api("backups/restore", "POST", { name: pick.value }); last = null; toast("Restored"); await render();
       }, "danger")]),
-    h("div", { class: "panel" }, h("h2", {}, "Warnings"), h("div", { class: "fields" }, field("Days before the date", days), field("Send at", time), field("For food with both dates, warn about", which)),
-      btn("Save", () => save({ alert_days: days.value.split(/[\s,]+/).filter(Boolean).map(Number), alert_time: time.value, food_warnings: which.value }), "main")),
+    h("div", { class: "panel" }, h("h2", {}, "Alerts and tags"), h("label", { class: "check" }, alertsOn, "Send alerts by Gmail or ntfy"),
+      h("p", { class: "dim" }, "Turning this off stops every alert. Tags still show in Granary. These are the defaults; an item can have its own settings under Edit details."),
+      Object.keys(KINDS).map((k) => section(`warn-${k}`, KINDS[k], warnText(s.warn[k]), false, warn[k].el)),
+      h("div", { class: "fields" }, field("Send at", time)),
+      btn("Save", () => save({ alert_time: time.value, warn: Object.fromEntries(Object.keys(KINDS).map((k) => [k, warn[k].read()])) }), "main")),
     h("div", { class: "panel" }, h("h2", {}, "Gmail"), s.gmail_connected ? [h("p", {}, "Connected. Granary can send mail but can't read any."),
-      h("div", { class: "fields" }, field("Send warnings to", to)), h("div", { class: "row" }, btn("Save", () => save({ gmail_to: to.value }), "main"), test("gmail"), btn("Disconnect", async () => { await api("gmail/disconnect", "POST"); await render(); }, "danger"))]
+      h("div", { class: "fields" }, field("Send alerts to", to)), h("div", { class: "row" }, btn("Save", () => save({ gmail_to: to.value }), "main"), test("gmail"), btn("Disconnect", async () => { await api("gmail/disconnect", "POST"); await render(); }, "danger"))]
       : [h("p", { class: "dim" }, "You need a free Google client first. ", h("a", { href: "https://github.com/D1LLeX/granary/blob/main/docs/gmail.md", target: "_blank", rel: "noopener" }, "Follow the Gmail guide"), "."),
-        h("div", { class: "fields" }, field("Client ID", cid), field("Client secret", secret), field("Send warnings to", to)),
+        h("div", { class: "fields" }, field("Client ID", cid), field("Client secret", secret), field("Send alerts to", to)),
         btn("Connect Gmail", async () => {
           const tab = window.open("", "_blank");
           try {

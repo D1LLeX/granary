@@ -10,7 +10,7 @@ Nightly backups with restore, rotation schedules for any item, storage goals and
 Checking out part of a package, choosing from a list, and bulk items that ask how much was used.
 
 ## Done: 0.4
-Best by date, packaging and approximate shelf life for each batch, with warnings for both dates.
+Best by date, packaging and approximate shelf life for each batch, with alerts you can set for each kind of date and each item. Automatic tags. Forms split into sections.
 
 ## Next: wall kiosk (0.5)
 The screens are already sized for touch. Still to do:
@@ -19,6 +19,7 @@ The screens are already sized for touch. Still to do:
 - Trying real fixed barcode readers. One that reads 2D codes is worth having, for QR labels and medicine expiration dates. Look for "USB HID keyboard" mode and automatic (presentation) scanning.
 
 ## Later
+- Your own tags, alongside the automatic ones.
 - "What if" calculator: how long supplies last with more people or fewer calories.
 - Stock count: scan the shelves and see what doesn't match.
 - Scanning with a phone camera. Browsers only allow this over HTTPS, so it needs certificates first.

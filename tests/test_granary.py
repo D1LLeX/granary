@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alerts, backups, codes, db, lookup, scheduler, units
+from app import alerts, backups, codes, db, inventory, lookup, scheduler, units
 from app.main import app
 
 BEANS = {"name": "Baked Beans", "brand": "Bush", "category": "food", "servings": 6, "kcal": 150,
@@ -469,7 +469,7 @@ def old_schema():
     """The tables as they were in 0.3."""
     s = db.SCHEMA.replace("shelf_months INTEGER,                                          -- copied", "shelf_days INTEGER, -- copied")
     s = s.replace("packed_on TEXT, shelf_months INTEGER, ", "")
-    return "\n".join(l for l in s.splitlines() if not l.strip().startswith("packaging TEXT"))
+    return "\n".join(l for l in s.splitlines() if not l.strip().startswith(("packaging TEXT", "warn TEXT")))
 
 
 def test_upgrade_from_first_schema(tmp_path, monkeypatch):
@@ -578,28 +578,93 @@ def test_rotated_items_ignore_shelf_life(api):
     assert r["due_on"] == day(90) and r["ends_on"] is None
 
 
-@pytest.mark.parametrize("which,want", [("both", ["Best by", "End of shelf life"]), ("best_by", ["Best by"]), ("shelf_life", ["End of shelf life"])])
-def test_warnings_for_each_date(api, monkeypatch, which, want):
+def cfg(alert=True, days=(60, 30, 7, 0), soon=60):
+    return {"alert": alert, "days": list(days), "soon": soon}
+
+
+@pytest.mark.parametrize("on,want", [(("best_by", "shelf_life"), ["Best by", "End of shelf life"]), (("best_by",), ["Best by"]),
+                                     (("shelf_life",), ["End of shelf life"]), ((), [])])
+def test_alerts_for_each_date(api, monkeypatch, on, want):
     sent = []
     monkeypatch.setitem(alerts.SENDERS, "ntfy", lambda s, title, text: sent.append(text))
-    api.put("/api/settings", json={"ntfy_topic": "t", "food_warnings": which})
+    api.put("/api/settings", json={"ntfy_topic": "t", "warn": {k: cfg(k in on) for k in ("best_by", "shelf_life")}})
     p, code = food(api, shelf_months=12)
     scan(api, code, due_on=day(100))
     for n in range(0, 400):
         alerts.run(date.today() + timedelta(days=n))
     assert len(sent) == 4 * len(want)  # 60, 30, 7 and 0 days before each date
     assert list(dict.fromkeys(t.split(":")[0] for t in sent)) == want
-    if which != "shelf_life":
+    if "best_by" in on:
         assert f"Shelf life ends {months(12)}" in sent[0]
 
 
-def test_lots_with_one_date_always_warn(api):
+def test_same_day_for_both_dates_alerts_once(api, monkeypatch):
+    sent = []
+    monkeypatch.setitem(alerts.SENDERS, "ntfy", lambda s, title, text: sent.append(text))
+    api.put("/api/settings", json={"ntfy_topic": "t"})
+    p, code = food(api, shelf_months=1)
+    scan(api, code, due_on=months(1))
+    alerts.run()
+    assert len(sent) == 1 and sent[0].count("White rice") == 1
+
+
+def test_all_alerts_off(api, monkeypatch):
+    sent = []
+    monkeypatch.setitem(alerts.SENDERS, "ntfy", lambda s, title, text: sent.append(text))
+    api.put("/api/settings", json={"ntfy_topic": "t", "alerts_on": False})
+    scan(api, due_on=day(3))
+    assert alerts.run() == {} and sent == []
+    assert api.get("/api/products").json()[0]["tags"] == ["Approaching Best-By"]  # tags don't depend on alerts
+    api.put("/api/settings", json={"alerts_on": True})
+    alerts.run()
+    assert len(sent) == 1
+
+
+def test_an_item_can_have_its_own_alerts(api, monkeypatch):
+    sent = []
+    monkeypatch.setitem(alerts.SENDERS, "ntfy", lambda s, title, text: sent.append(text))
+    api.put("/api/settings", json={"ntfy_topic": "t"})
+    quiet, a = food(api, name="Quiet", warn={"best_by": cfg(False, soon=5)})
+    early, b = food(api, name="Early", warn={"best_by": cfg(days=[7, 200, 200], soon=300)})
+    plain, c = food(api, name="Plain")
+    for code in (a, b, c):
+        scan(api, code, due_on=day(150))
+    alerts.run()
+    assert len(sent) == 1 and "Early" in sent[0] and "Quiet" not in sent[0] and "Plain" not in sent[0]
+    assert early["warn"]["best_by"]["days"] == [200, 7]
+    assert {p["name"]: p["tags"] for p in api.get("/api/products").json()} == {"Quiet": [], "Early": ["Approaching Best-By"], "Plain": []}
+    api.put(f"/api/products/{early['id']}", json={**RICE, "warn": {}})  # back to the default
+    assert api.get(f"/api/products/{early['id']}").json()["lots"][0]["tags"] == []
+    for bad in ({"best_by": cfg(days=[])}, {"best_by": cfg(days=[-1])}, {"nope": cfg()}):
+        assert api.post("/api/products", json={**RICE, "warn": bad}).status_code == 422
+
+
+def test_changing_one_default_keeps_the_others(api):
+    api.put("/api/settings", json={"warn": {"rotate": cfg(False)}})
+    warn = api.put("/api/settings", json={"warn": {"best_by": cfg(days=[90], soon=120)}}).json()["warn"]
+    assert not warn["rotate"]["alert"] and warn["best_by"]["days"] == [90] and warn["expires"] == cfg()
+
+
+@pytest.mark.parametrize("best,ends,want", [
+    (61, 61, []), (60, None, ["Approaching Best-By"]), (0, None, ["Approaching Best-By"]), (-1, None, ["Past Best-By"]),
+    (-1, 400, ["Past Best-By"]), (-1, 60, ["Past Best-By", "Approaching Shelf Life"]), (None, 0, ["Approaching Shelf Life"]),
+    (5, 50, ["Approaching Best-By", "Approaching Shelf Life"]), (-50, -1, ["Expired"]), (None, None, [])])
+def test_tags(best, ends, want):
+    lot = {"category": "food", "rotate_days": None, "due_on": best if best is None else day(best), "ends_on": ends if ends is None else day(ends)}
+    assert inventory.tags(lot, db.DEFAULTS["warn"], date.today()) == want
+    pill = {**lot, "category": "medicine", "due_on": lot["ends_on"], "ends_on": None}
+    assert inventory.tags(pill, db.DEFAULTS["warn"], date.today()) == [t for t in want if "Best" not in t]
+    assert inventory.tags({**lot, "rotate_days": 90, "ends_on": None}, db.DEFAULTS["warn"], date.today()) == []
+
+
+def test_tags_in_lists_and_export(api):
     p, code = food(api)
-    for which, kw in (("shelf_life", {"due_on": day(3)}), ("best_by", {"shelf_months": 1})):
-        api.put("/api/settings", json={"food_warnings": which, "alert_days": [60]})
-        r = scan(api, code, **kw)
-        assert len(api.get("/api/summary").json()["due"]) == 1
-        api.post(f"/api/txns/{r['txn']}/undo")
+    scan(api, code, due_on=day(-3))
+    scan(api, code, due_on=day(3))
+    row = api.get("/api/products").json()[0]
+    assert row["tags"] == ["Approaching Best-By", "Past Best-By"]
+    assert [l["tags"] for l in api.get(f"/api/products/{p['id']}").json()["lots"]] == [["Past Best-By"], ["Approaching Best-By"]]
+    assert "Past Best-By" in api.get("/api/export.csv").text
 
 
 def test_upgrade_turns_estimated_dates_into_shelf_life(tmp_path, monkeypatch):
@@ -609,7 +674,8 @@ def test_upgrade_turns_estimated_dates_into_shelf_life(tmp_path, monkeypatch):
     c.executescript(old_schema() + """PRAGMA user_version=2;
         INSERT INTO products(id,name,category,shelf_days,rotate_days) VALUES (1,'PB','food',730,NULL),(2,'Pills','medicine',730,NULL),(3,'Gas','other',90,90);
         INSERT INTO lots(product_id,qty,due_on,added_on) VALUES (1,2,'2028-12-29','2026-12-30'),(1,1,'2028-03-31','2026-12-30'),
-          (2,1,'2028-12-29','2026-12-30'),(3,1,'2027-03-30','2026-12-30');""")
+          (2,1,'2028-12-29','2026-12-30'),(3,1,'2027-03-30','2026-12-30');
+        INSERT INTO settings VALUES ('alert_days','[45, 5]');""")
     c.close()
     db.init()
     db.init()
@@ -617,3 +683,5 @@ def test_upgrade_turns_estimated_dates_into_shelf_life(tmp_path, monkeypatch):
         assert [tuple(r) for r in c.execute("SELECT due_on, packed_on, shelf_months FROM lots ORDER BY id")] == [
             (None, "2026-12-30", 24), ("2028-03-31", None, None), ("2028-12-29", None, None), ("2027-03-30", None, None)]
         assert [r[0] for r in c.execute("SELECT shelf_months FROM products ORDER BY id")] == [24, 24, 3]
+        s = db.get_settings(c)
+        assert s["warn"]["rotate"] == cfg(days=[45, 5], soon=45) and "alert_days" not in s

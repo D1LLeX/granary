@@ -1,4 +1,5 @@
 """Stock movements and the supply totals."""
+import json
 import math
 import uuid
 from datetime import date, timedelta
@@ -81,17 +82,36 @@ def follow_usual(c, old, new):
                      WHERE product_id=?2 AND shelf_months IS ?3""", (now["shelf_months"], new["id"], was["shelf_months"]))
 
 
-def warnings_for(lot, which: str) -> list[tuple[str, str]]:
-    """The (kind, date) pairs to warn about. `which` only matters when a lot has both dates."""
-    due, ends = lot["due_on"], lot["ends_on"]
-    if lot["rotate_days"] or lot["category"] == "medicine" or not ends:
-        kind = "rotate" if lot["rotate_days"] else "expires" if lot["category"] == "medicine" else "best_by"
-        return [(kind, due)] if due else []
-    if not due:
-        return [("shelf_life", ends)]
-    # Skip a best by date that had already passed when the item was packed away.
-    best = which != "shelf_life" and due >= lot["packed_on"] and (due != ends or which == "best_by")
-    return [("best_by", due)] * best + [("shelf_life", ends)] * (which != "best_by" or not best)
+def warn_settings(s: dict, product) -> dict:
+    """The default for each kind of date, or the item's own setting where it has one."""
+    return {**s["warn"], **json.loads(product["warn"])}
+
+
+def dates_of(lot) -> dict[str, str]:
+    """Each date on a lot, by what it means."""
+    kind = "rotate" if lot["rotate_days"] else "expires" if lot["category"] == "medicine" else "best_by"
+    return {k: v for k, v in ((kind, lot["due_on"]), ("shelf_life", lot["ends_on"])) if v}
+
+
+def days_left(on: str, today: date) -> int:
+    return (date.fromisoformat(on) - today).days
+
+
+TAGS = ("Approaching Best-By", "Past Best-By", "Approaching Shelf Life", "Expired")
+
+
+def tags(lot, warn: dict, today: date) -> list[str]:
+    """Worked out from the dates each time, so they're never out of date. Medicine's expiration ends its shelf life."""
+    left = {k: days_left(on, today) for k, on in dates_of(lot).items()}
+    end = "expires" if "expires" in left else "shelf_life"
+    if left.get(end, 0) < 0:
+        return ["Expired"]
+    out = []
+    if "best_by" in left and left["best_by"] <= warn["best_by"]["soon"]:
+        out.append("Past Best-By" if left["best_by"] < 0 else "Approaching Best-By")
+    if end in left and left[end] <= warn[end]["soon"]:
+        out.append("Approaching Shelf Life")
+    return out
 
 
 def check_out(c, product, qty) -> dict:
@@ -162,7 +182,7 @@ def summary(c) -> dict:
     today = date.today()
     rows = c.execute(
         f"""SELECT l.id, l.qty, l.due_on, l.packed_on, {ENDS} AS ends_on, loc.name AS location, p.id AS product_id, p.name, p.brand, p.category,
-                  p.servings, p.kcal, p.protein, p.carbs, p.fat, p.gallons, p.rounds, p.caliber, p.rotate_days
+                  p.servings, p.kcal, p.protein, p.carbs, p.fat, p.gallons, p.rounds, p.caliber, p.rotate_days, p.warn
            FROM lots l JOIN products p ON p.id=l.product_id LEFT JOIN locations loc ON loc.id=l.location_id
            WHERE l.qty>0""").fetchall()
     food = dict(kcal=0.0, protein=0.0, carbs=0.0, fat=0.0, kcal_past_due=0.0)
@@ -185,11 +205,12 @@ def summary(c) -> dict:
                    "water": not r["gallons"], "ammo": not r["rounds"]}
         if missing.get(r["category"]):
             incomplete[r["product_id"]] = {"id": r["product_id"], "name": r["name"], "category": r["category"]}
-        for kind, on in warnings_for(r, s["food_warnings"]):
-            left = (date.fromisoformat(on) - today).days
+        warn = warn_settings(s, r)
+        for kind, on in dates_of(r).items():
+            left = days_left(on, today)
             if kind == "best_by" and left < 0 and r["ends_on"]:
                 continue  # still within its shelf life
-            if left <= max(s["alert_days"], default=30):
+            if left <= warn[kind]["soon"]:
                 due.append({"lot_id": r["id"], "product_id": r["product_id"], "name": r["name"], "brand": r["brand"],
                             "qty": r["qty"], "kind": kind, "due_on": on, "days_left": left, "location": r["location"],
                             "ends_on": r["ends_on"]})
