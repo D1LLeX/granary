@@ -1,0 +1,389 @@
+// Granary's screen. No build step and no libraries, so it loads quickly on a Pi and works offline.
+const $ = (s, el = document) => el.querySelector(s);
+const view = $("#view"), dialog = $("#dialog");
+
+// Builds elements. Text is always inserted as text, never as HTML: product names come from the internet.
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...kids.flat(Infinity).filter((x) => x != null && x !== false));
+  return el;
+}
+const btn = (text, onclick, cls = "", props = {}) => h("button", { type: "button", class: `btn ${cls}`, onclick: guard(onclick), ...props }, text);
+const field = (label, input, cls = "") => h("label", { class: cls }, label, input);
+const num = (n, d = 0) => (n ?? 0).toLocaleString(undefined, { maximumFractionDigits: d });
+const showDate = (iso) => iso ? new Date(iso + "T00:00").toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "No date";
+const CATS = { food: "Food", water: "Water", medicine: "Medicine", ammo: "Ammunition", other: "Other" };
+
+let toastTimer;
+function toast(text) {
+  $("#toast").textContent = text;
+  $("#toast").classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("#toast").classList.remove("show"), 4000);
+}
+function guard(fn) {
+  return async (e) => { try { await fn(e); } catch (err) { toast(err.message); } };
+}
+async function api(path, method = "GET", body) {
+  let r;
+  try {
+    r = await fetch("/api/" + path, {
+      method, headers: { "X-Granary": "1", ...(body && { "Content-Type": "application/json" }) },
+      body: body && JSON.stringify(body),
+    });
+  } catch { throw new Error("Can't reach the Granary server"); }
+  if (r.status === 204) return null;
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const d = data.detail;
+    throw new Error(Array.isArray(d) ? `Check "${d[0].loc.at(-1)}": ${d[0].msg}` : d || `Error ${r.status}`);
+  }
+  return data;
+}
+
+let audio;
+function beep(ok) {
+  try {
+    audio ??= new AudioContext();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = ok ? 880 : 220;
+    g.gain.value = 0.15;
+    o.connect(g).connect(audio.destination);
+    o.start();
+    o.stop(audio.currentTime + (ok ? 0.09 : 0.4));
+  } catch { /* no sound available */ }
+}
+
+// --- Supplies ----------------------------------------------------------------
+function dueText(d) {
+  if (d.days_left < 0) return ["bad", `${-d.days_left} day${d.days_left === -1 ? "" : "s"} past`];
+  if (d.days_left === 0) return ["bad", "today"];
+  return [d.days_left <= 7 ? "bad" : "soon", `${d.days_left} day${d.days_left === 1 ? "" : "s"}`];
+}
+async function home() {
+  const s = await api("summary");
+  const big = (label, days, detail) => h("div", { class: "panel" }, h("h2", {}, label),
+    h("strong", {}, days == null ? "–" : num(days, days < 10 ? 1 : 0)), h("span", {}, "days"), h("p", { class: "dim" }, detail));
+  const row = (id, name, small, right, cls) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(id)) },
+    h("span", {}, name, h("small", {}, small)), h("span", { class: cls }, right)));
+  const f = s.food;
+  return [
+    s.alert_errors.map((e) => h("p", { class: "panel bad" }, "Alerts aren't being sent. " + e)),
+    h("div", { class: "days" },
+      big("Food", f.days, f.daily_kcal ? `${num(f.kcal)} kcal at ${num(f.daily_kcal)} a day for ${s.people} ${s.people === 1 ? "person" : "people"}` : "Set your household in Settings"),
+      big("Water", s.water.days, s.water.daily_gallons ? `${num(s.water.gallons, 1)} gal at ${num(s.water.daily_gallons, 1)} gal a day` : "Set your household in Settings")),
+    h("div", { class: "panel" }, h("h2", {}, "In storage"), h("div", { class: "stats" },
+      ["protein", "carbs", "fat"].map((k) => h("div", {}, h("b", {}, num(f[k]) + " g"), k[0].toUpperCase() + k.slice(1),
+        f.days >= 1 && h("small", { class: "dim" }, ` (${num(f[k] / f.days)} g a day)`))),
+      Object.entries(s.ammo).map(([cal, n]) => h("div", {}, h("b", {}, num(n)), cal + " rounds")),
+      s.counts.medicine > 0 && h("div", {}, h("b", {}, num(s.counts.medicine)), "Medicines")),
+      f.kcal_past_due > 0 && h("p", { class: "soon" }, `${num(f.kcal_past_due)} kcal of the food total is past its date.`)),
+    h("div", { class: "panel" }, h("h2", {}, "Use or rotate soon"),
+      s.due.length ? h("ul", { class: "list" }, s.due.map((d) => {
+        const [cls, text] = dueText(d);
+        return row(d.product_id, `${num(d.qty, 1)} × ${d.name}`, [d.rotate ? "Rotate" : "Use", "by", showDate(d.due_on), d.location && `· ${d.location}`].filter(Boolean).join(" "), text, cls);
+      })) : h("p", { class: "dim" }, "Nothing is coming due.")),
+    s.low.length > 0 && h("div", { class: "panel" }, h("h2", {}, "Running low"), h("ul", { class: "list" },
+      s.low.map((p) => row(p.id, p.name, `Keep at least ${num(p.min_qty, 1)}`, `${num(p.qty, 1)} left`, "soon")))),
+    s.incomplete.length > 0 && h("div", { class: "panel" }, h("h2", {}, "Not counted in the totals"),
+      h("p", { class: "dim" }, "These need calories, gallons or rounds filled in."), h("ul", { class: "list" },
+        s.incomplete.map((p) => row(p.id, p.name, CATS[p.category], "Add details")))),
+  ];
+}
+
+// --- Scan --------------------------------------------------------------------
+let mode = "in", place = Number(localStorage.place) || null, last = null, busy = false, queue = [];
+
+function setMode(m) { mode = m; last = null; if (location.hash === "#scan") render(); else location.hash = "#scan"; }
+
+async function onScan(code, extra = {}) {
+  if (dialog.open) { beep(false); toast("Close this window before scanning"); return; }
+  queue.push([code, extra]);  // fast scanning: handle one at a time, in order
+  if (busy) return;
+  busy = true;
+  while (queue.length) { const next = queue.shift(); await handleScan(...next); }
+  busy = false;
+}
+async function loadPlaces() {
+  const places = await api("locations");
+  if (!places.some((l) => l.id === place)) place = places[0]?.id ?? null;
+  return places;
+}
+async function handleScan(code, extra) {
+  try {
+    if (place == null) await loadPlaces();  // first scan may come from another tab
+    // Scanning another of the same item keeps the date just chosen for it.
+    const same = mode === "in" && last?.status === "in" && last.code === code;
+    const r = await api("scan", "POST", { code, mode, location_id: place, due_on: same && last.dateChosen ? last.due_on : null, ...extra });
+    if (r.status === "control") {
+      if (r.action !== "undo") { beep(true); return setMode(r.action); }
+      if (!last?.txn) throw new Error("Nothing to undo");
+      return await undoLast();
+    }
+    // Compare later scans with the raw code, which may differ from the stored form.
+    last = { ...r, code, stored: r.code, dateChosen: same && last.dateChosen };
+    beep(r.status !== "unknown");
+  } catch (e) {
+    beep(false);
+    last = { status: "err", message: e.message };
+  }
+  if (location.hash === "#scan") render(); else location.hash = "#scan";
+}
+async function undoLast() {
+  const r = await api(`txns/${last.txn}/undo`, "POST");
+  beep(true);
+  last = { status: "undone", product: r.product };
+  if (location.hash === "#scan") render(); else location.hash = "#scan";
+}
+async function setDate(due_on) {
+  Object.assign(last, await api(`txns/${last.txn}/date`, "POST", { due_on }), { dateChosen: true });
+  last.product = await api("products/" + last.product.id);
+  render();
+}
+
+function datePicker() {
+  const now = new Date(), y0 = now.getFullYear();
+  let year = last.due_on ? Math.max(y0, Number(last.due_on.slice(0, 4))) : null;
+  const box = h("div");
+  const draw = () => {
+    const years = [...new Set([...Array(7).keys()].map((i) => y0 + i).concat(year ?? y0))].sort();
+    box.replaceChildren(
+      h("div", { class: "row" }, years.map((y) => btn(String(y), () => { year = y; draw(); }, "", { "aria-pressed": String(y === year) }))),
+      year ? h("div", { class: "months" }, [...Array(12).keys()].map((m) => {
+        const end = new Date(year, m + 1, 0).getDate();  // month-only dates mean the end of the month
+        const iso = `${year}-${String(m + 1).padStart(2, "0")}-${end}`;
+        return btn(new Date(year, m, 1).toLocaleDateString(undefined, { month: "short" }), () => setDate(iso), "", { "aria-pressed": String(!!last.due_on && last.due_on.slice(0, 7) === iso.slice(0, 7)) });
+      })) : "",
+      h("div", { class: "row" }, field("Exact date", h("input", { type: "date", value: last.due_on ?? "", onchange: guard((e) => setDate(e.target.value || null)) })),
+        last.due_on && btn("No date", () => setDate(null))));
+    [...box.children].slice(1).forEach((el) => { el.style.marginTop = ".6rem"; });
+  };
+  draw();
+  return box;
+}
+
+function resultCard() {
+  if (!last) return h("div", { class: "panel result" }, h("h1", {}, mode === "in" ? "Scan items going in" : "Scan items coming out"),
+    h("p", { class: "dim" }, "Use the barcode reader, or type a barcode below."));
+  const p = last.product, stock = p && h("p", { class: "dim" }, `${num(p.qty, 1)} now in storage`);
+  if (last.status === "err") return h("div", { class: "panel result err" }, h("h1", {}, last.message));
+  if (last.status === "undone") return h("div", { class: "panel result" }, h("h1", {}, `Undone: ${p.name}`), stock);
+  if (last.status === "unknown") {
+    const why = { offline: "The online lookup couldn't be reached.", lookup_off: "Online lookup is turned off.", not_found: mode === "in" ? "It isn't in the online databases." : "It was never checked in." }[last.reason];
+    return h("div", { class: "panel result err" }, h("h1", {}, "New barcode"), h("p", {}, `${last.stored}. ${why}`),
+      mode === "in" && h("div", { class: "row" }, btn("Add as new item", () => editItem({ category: "food" }, last.stored, last.due_on), "main"),
+        btn("Belongs to an item I have", () => linkCode(last.stored, last.due_on)), last.reason === "offline" && btn("Try again", () => onScan(last.code))));
+  }
+  const name = h("h1", {}, [p.brand, p.name].filter(Boolean).join(" "));
+  if (last.status === "out") return h("div", { class: "panel result out" }, name,
+    last.taken.map((t) => h("p", {}, `Take ${num(t.qty, 1)} dated `, h("b", {}, showDate(t.due_on)), t.location ? ` from ${t.location}` : "")), stock,
+    h("div", { class: "row" }, btn("Undo", undoLast), btn("Take another", () => onScan(last.code))));
+  const facts = [p.kcal != null && p.servings && `${num(p.kcal * p.servings)} kcal`, ...["protein", "carbs", "fat"].map((k) => p[k] != null && p.servings && `${num(p[k] * p.servings)} g ${k}`),
+    p.gallons && `${num(p.gallons, 2)} gal`, p.rounds && `${num(p.rounds)} rounds`].filter(Boolean);
+  return h("div", { class: "panel result in" }, name,
+    h("p", {}, `Added ${num(last.qty, 1)}. `, facts.length ? `Each has ${facts.join(", ")}.` : h("span", { class: "soon" }, p.category === "food" ? "No nutrition facts found; add them so it counts." : "")), stock,
+    h("div", { class: "row" }, btn("Undo", undoLast), [1, 5, 10].map((n) => btn(`Add ${n} more`, () => onScan(last.code, { qty: n }))), btn("Edit item", () => openItem(p.id))),
+    h("h2", {}, p.rotate_days ? "Rotate by" : "Expires", " ", h("span", { class: "soon" }, showDate(last.due_on))), datePicker());
+}
+
+async function scan() {
+  const places = await loadPlaces();
+  const input = h("input", { placeholder: "Type a barcode", "aria-label": "Barcode", autocomplete: "off", onkeydown: (e) => { if (e.key === "Enter" && input.value.trim()) { e.preventDefault(); onScan(input.value.trim()); input.value = ""; } } });
+  return [
+    h("div", { class: "modes" }, [["in", "Check in"], ["out", "Check out"]].map(([m, t]) => h("button", { class: m, "aria-pressed": String(mode === m), onclick: () => setMode(m) }, t))),
+    resultCard(),
+    h("div", { class: "panel fields" }, field("No reader handy?", input),
+      mode === "in" && places.length > 0 && field("Putting items in", h("select", { onchange: (e) => { place = Number(e.target.value); localStorage.place = place; } },
+        places.map((l) => h("option", { value: l.id, selected: l.id === place }, l.name)))),
+      btn("Add an item with no barcode", () => editItem({ category: "food" }, null))),
+  ];
+}
+
+// Barcode readers act as keyboards that type very fast and press Enter.
+let buf = "", lastKey = 0;
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input, textarea, select")) {
+    // A stray scan must not submit a form.
+    if (e.key === "Enter" && dialog.open && e.target.matches("input")) e.preventDefault();
+    return;
+  }
+  const now = performance.now();
+  if (now - lastKey > 100) buf = "";
+  lastKey = now;
+  if (e.key === "Enter") {
+    if (buf.length >= 4) { e.preventDefault(); onScan(buf); }
+    buf = "";
+  } else if (e.key.length === 1 && !e.altKey && !e.metaKey) {
+    buf += e.ctrlKey && e.key === "]" ? "\x1d" : e.key;  // GS separator in 2D medicine codes
+  }
+}, true);
+
+// --- Items -------------------------------------------------------------------
+let filter = "all", search = "";
+async function items() {
+  const all = await api("products");
+  const list = h("ul", { class: "list panel" });
+  const draw = () => {
+    const words = search.toLowerCase().split(/\s+/);
+    const shown = all.filter((p) => (filter === "all" || p.category === filter) && words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
+    list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(p.id)) },
+      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · "))),
+      h("span", {}, h("b", {}, num(p.qty, 1)), h("small", {}, p.next_due ? showDate(p.next_due) : ""))))) : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing here yet. Scan something in to start.")]));
+  };
+  draw();
+  return [
+    h("div", { class: "row" }, Object.entries({ all: "All", ...CATS }).map(([k, t]) => btn(t, () => { filter = k; render(); }, "", { "aria-pressed": String(filter === k) }))),
+    h("div", { class: "fields" }, field("Search", h("input", { type: "search", value: search, oninput: (e) => { search = e.target.value; draw(); } }))),
+    list, h("div", { class: "row" }, btn("Add item", () => editItem({ category: filter === "all" ? "food" : filter }, null), "main"), h("a", { class: "btn", href: "/api/export.csv" }, "Export spreadsheet")),
+  ];
+}
+
+function show(...kids) {
+  dialog.replaceChildren(...kids.flat(Infinity).filter(Boolean));
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+}
+const close = () => { dialog.close(); render(); };
+dialog.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+
+async function openItem(id) {
+  const [p, places] = await Promise.all([api("products/" + id), api("locations")]);
+  const lots = p.lots.map((l) => {
+    const qty = h("input", { type: "number", min: 0, step: "any", value: l.qty }), due = h("input", { type: "date", value: l.due_on ?? "" });
+    const loc = h("select", {}, h("option", { value: "" }, "Not set"), places.map((x) => h("option", { value: x.id, selected: x.id === l.location_id }, x.name)));
+    return h("li", { class: "lot" }, field("Quantity", qty), field(p.rotate_days ? "Rotate by" : "Expires", due), field("Stored in", loc),
+      h("div", { class: "row" }, btn("Save", async () => {
+        if (qty.value === "") throw new Error("Enter a quantity");
+        await api("lots/" + l.id, "PUT", { qty: Number(qty.value), due_on: due.value || null, location_id: Number(loc.value) || null }); toast("Saved"); await openItem(id);
+      }), p.rotate_days && btn("Rotated today", async () => { const r = await api(`lots/${l.id}/rotate`, "POST"); toast(`Next rotation ${showDate(r.due_on)}`); await openItem(id); })));
+  });
+  show(h("h1", {}, p.name), h("p", { class: "dim" }, [p.brand, p.size, CATS[p.category]].filter(Boolean).join(" · ")),
+    p.kcal != null && h("p", {}, `Per serving: ${num(p.kcal)} kcal, ${num(p.protein, 1)} g protein, ${num(p.carbs, 1)} g carbs, ${num(p.fat, 1)} g fat. ${p.servings ? num(p.servings, 1) + " servings each." : ""}`),
+    p.notes && h("p", {}, p.notes),
+    h("h2", {}, `In storage: ${num(p.qty, 1)}`), lots.length ? h("ul", { class: "list" }, lots) : h("p", { class: "dim" }, "None right now."),
+    h("p", { class: "dim" }, "Barcodes: " + p.codes.map((c) => c.code + (c.qty !== 1 ? ` (${num(c.qty, 1)} per scan)` : "")).join(", ")),
+    h("div", { class: "row" }, btn("Done", close, "main"), btn("Edit details", () => editItem(p)), h("a", { class: "btn", href: "/labels/" + p.id }, "Print label"),
+      p.codes[0] && btn("Add stock", () => { dialog.close(); mode = "in"; onScan(p.codes.find((c) => c.qty === 1)?.code ?? p.codes[0].code); }),
+      btn("Delete", async () => { if (confirm(`Delete ${p.name} and its history?`)) { await api("products/" + p.id, "DELETE"); last = null; close(); } }, "danger")));
+}
+
+const FIELDS = {
+  food: [["servings", "Servings per package"], ["kcal", "Calories per serving"], ["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["shelf_days", "Usual shelf life (days)"]],
+  water: [["gallons", "Gallons per container"], ["rotate_days", "Rotate every (days)"]],
+  medicine: [["shelf_days", "Usual shelf life (days)"]],
+  ammo: [["caliber", "Caliber", "text"], ["rounds", "Rounds per box"]],
+  other: [["shelf_days", "Usual shelf life (days)"]],
+};
+function editItem(p, code, due_on) {
+  // Keep typed values when the category changes.
+  const v = { rotate_days: p.id ? null : 180, ...p };
+  const inputs = {};
+  const input = (k, label, type = "number", cls = "") => field(label, inputs[k] = h("input", { type, value: v[k] ?? "", ...(type === "number" && { min: 0, step: "any", inputmode: "decimal" }) }), cls);
+  const draw = () => {
+    for (const k in inputs) { v[k] = inputs[k].value; delete inputs[k]; }
+    show(h("h1", {}, p.id ? "Edit item" : "New item"), code && h("p", { class: "dim" }, "Barcode " + code), !p.id && !code && h("p", { class: "dim" }, "Granary will make a barcode and QR label for it."),
+      h("div", { class: "fields" }, field("Type", h("select", { onchange: (e) => { v.category = e.target.value; draw(); } }, Object.entries(CATS).map(([k, t]) => h("option", { value: k, selected: k === v.category }, t)))),
+        input("name", "Name", "text", "wide"), input("brand", "Brand", "text"), input("size", "Package size", "text"),
+        FIELDS[v.category].map((f) => input(...f)), input("min_qty", "Warn when fewer than"), input("notes", "Notes", "text", "wide")),
+      h("div", { class: "row" }, btn(p.id ? "Save" : "Save and check in 1", save, "main"), btn("Cancel", p.id ? () => openItem(p.id) : close)));
+  };
+  const save = async () => {
+    for (const k in inputs) v[k] = inputs[k].value;
+    const body = { category: v.category };
+    for (const k of ["name", "brand", "size", "notes", "caliber"]) body[k] = v[k] ?? "";
+    for (const k of ["servings", "kcal", "protein", "carbs", "fat", "gallons", "rounds", "shelf_days", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
+    if (v.category !== "water") body.rotate_days = null;
+    if (!body.name.trim()) throw new Error("Give the item a name");
+    if (p.id) { await api("products/" + p.id, "PUT", body); toast("Saved"); return openItem(p.id); }
+    const made = await api("products", "POST", { ...body, code });
+    dialog.close();
+    mode = "in"; last = null;
+    await onScan(made.codes[0].code, due_on ? { due_on } : {});
+  };
+  draw();
+}
+async function linkCode(code, due_on) {
+  const all = await api("products");
+  const which = h("select", {}, all.map((p) => h("option", { value: p.id }, [p.brand, p.name, p.size].filter(Boolean).join(" ")))), qty = h("input", { type: "number", min: 1, step: "any", value: 1 });
+  show(h("h1", {}, "Add barcode to an item"), h("p", { class: "dim" }, `Barcode ${code}. For a case, enter how many items are in it.`),
+    h("div", { class: "fields" }, field("Item", which), field("Items per scan", qty)),
+    h("div", { class: "row" }, btn("Save and check in", async () => {
+      if (!which.value) throw new Error("Add an item first");
+      await api(`products/${which.value}/codes`, "POST", { code, qty: Number(qty.value) });
+      dialog.close(); await onScan(code, due_on ? { due_on } : {});
+    }, "main"), btn("Cancel", close)));
+}
+
+// --- Settings ----------------------------------------------------------------
+async function settings() {
+  const [s, places, log] = await Promise.all([api("settings"), api("locations"), api("history")]);
+  const save = async (values) => { await api("settings", "PUT", values); toast("Saved"); await render(); };
+  const groups = s.household.map((g) => ({ g, count: h("input", { type: "number", min: 0, value: g.count }), kcal: h("input", { type: "number", min: 0, step: 50, value: g.kcal }), label: h("input", { value: g.label }) }));
+  const water = h("input", { type: "number", min: 0, step: "0.25", value: s.water_gal_per_person });
+  const read = () => groups.map((x) => ({ label: x.label.value, count: Number(x.count.value), kcal: Number(x.kcal.value) }));
+  const days = h("input", { value: s.alert_days.join(", ") }), time = h("input", { type: "time", value: s.alert_time });
+  const newPlace = h("input", { placeholder: "Basement shelf B" });
+  const online = h("input", { type: "checkbox", checked: s.online_lookup, onchange: guard(() => save({ online_lookup: online.checked })) });
+  const cid = h("input", { value: s.gmail_client_id }), secret = h("input", { type: "password", autocomplete: "off" }), to = h("input", { type: "email", value: s.gmail_to }), pasted = h("input", { placeholder: s.redirect_uri + "?state=…" });
+  const url = h("input", { value: s.ntfy_url }), topic = h("input", { value: s.ntfy_topic }), token = h("input", { type: "password", autocomplete: "off", placeholder: s.ntfy_token_set ? "Saved" : "" });
+  const test = (ch) => btn("Send a test", async () => { await api("alerts/test/" + ch, "POST"); toast("Test sent"); });
+  const step2 = h("div", { hidden: true }, h("p", {}, "Sign in on the Google page that opened. If it ends on a page that won't load, that's expected: copy that page's whole address and paste it here."),
+    h("div", { class: "fields" }, field("Address from the browser", pasted, "wide")), btn("Finish", async () => { await api("gmail/finish", "POST", { url: pasted.value }); toast("Gmail connected"); await render(); }, "main"));
+  return [
+    h("div", { class: "panel" }, h("h2", {}, "Household"), groups.map((x) => h("div", { class: "fields" }, field("Group", x.label), field("People", x.count), field("Calories a day, each", x.kcal))),
+      h("div", { class: "fields" }, field("Gallons of water a day, each", water)),
+      h("div", { class: "row" }, btn("Save", () => save({ household: read(), water_gal_per_person: Number(water.value) }), "main"), btn("Add group", () => save({ household: [...read(), { label: "Teens", count: 1, kcal: 2000 }] })),
+        groups.length > 1 && btn("Remove last group", () => save({ household: read().slice(0, -1) })))),
+    h("div", { class: "panel" }, h("h2", {}, "Warnings"), h("div", { class: "fields" }, field("Days before the date", days), field("Send at", time)),
+      btn("Save", () => save({ alert_days: days.value.split(/[\s,]+/).filter(Boolean).map(Number), alert_time: time.value }), "main")),
+    h("div", { class: "panel" }, h("h2", {}, "Gmail"), s.gmail_connected ? [h("p", {}, "Connected. Granary can send mail but can't read any."),
+      h("div", { class: "fields" }, field("Send warnings to", to)), h("div", { class: "row" }, btn("Save", () => save({ gmail_to: to.value }), "main"), test("gmail"), btn("Disconnect", async () => { await api("gmail/disconnect", "POST"); await render(); }, "danger"))]
+      : [h("p", { class: "dim" }, "You need a free Google client first. ", h("a", { href: "https://github.com/D1LLeX/granary/blob/main/docs/gmail.md", target: "_blank", rel: "noopener" }, "Follow the Gmail guide"), "."),
+        h("div", { class: "fields" }, field("Client ID", cid), field("Client secret", secret), field("Send warnings to", to)),
+        btn("Connect Gmail", async () => {
+          const tab = window.open("", "_blank");
+          try {
+            if (to.value) await api("settings", "PUT", { gmail_to: to.value });
+            const r = await api("gmail/start", "POST", { client_id: cid.value, client_secret: secret.value });
+            if (tab) tab.location = r.url; else location.href = r.url;
+            step2.hidden = false;
+          } catch (e) { tab?.close(); throw e; }
+        }, "main"), step2]),
+    h("div", { class: "panel" }, h("h2", {}, "ntfy"), h("p", { class: "dim" }, "Anyone who knows a topic name on the public ntfy.sh server can read it. Use a long random one, or your own server."),
+      h("div", { class: "fields" }, field("Server", url), field("Topic", topic), field("Access token (optional)", token)),
+      h("div", { class: "row" }, btn("Save", () => save({ ntfy_url: url.value, ntfy_topic: topic.value, ...(token.value && { ntfy_token: token.value }) }), "main"), s.ntfy_topic && test("ntfy"))),
+    h("div", { class: "panel" }, h("h2", {}, "Storage places"), h("ul", { class: "list" }, places.map((l) => h("li", { class: "item" }, l.name, btn("Remove", async () => { await api("locations/" + l.id, "DELETE"); await render(); })))),
+      h("div", { class: "fields" }, field("New place", newPlace)), btn("Add place", async () => { await api("locations", "POST", { name: newPlace.value }); await render(); })),
+    h("div", { class: "panel" }, h("h2", {}, "Barcodes"), h("label", { class: "check" }, online, "Look up new barcodes online"), h("p", { class: "dim" }, "Sends only the barcode number, to Open Food Facts and the FDA."),
+      h("p", { class: "row" }, h("a", { class: "btn", href: "/labels/cards" }, "Print check-in and check-out cards"))),
+    h("div", { class: "panel" }, h("h2", {}, "Recent activity"), h("ul", { class: "list" }, log.map((e) => h("li", { class: "item" }, h("span", {}, e.name, h("small", {}, `${e.ts}${e.undone ? " · undone" : ""}`)),
+      h("span", {}, { in: "In", out: "Out", adjust: "Adjusted", rotate: "Rotated" }[e.action], e.delta ? ` ${num(Math.abs(e.delta), 1)}` : ""))))),
+    h("p", { class: "dim" }, "Granary " + s.version),
+  ];
+}
+
+// --- Navigation --------------------------------------------------------------
+const pages = { "#home": home, "#scan": scan, "#items": items, "#settings": settings };
+let drawing = 0;
+async function render() {
+  const mine = ++drawing, hash = pages[location.hash] ? location.hash : "#home";
+  document.querySelectorAll("nav a").forEach((a) => a.toggleAttribute("aria-current", a.getAttribute("href") === hash));
+  let content;
+  try { content = await pages[hash](); } catch (e) { content = [h("p", { class: "panel bad" }, e.message), btn("Try again", render)]; }
+  if (mine === drawing) view.replaceChildren(...content.flat(Infinity).filter(Boolean));
+}
+addEventListener("hashchange", () => { scrollTo(0, 0); render(); });
+setInterval(() => { if (!dialog.open && (location.hash || "#home") === "#home") render(); }, 60000);
+
+// Coming back from Google's sign-in on the same computer.
+if (/[?&](code|error)=/.test(location.search) && location.search.includes("state=")) {
+  const url = location.href;
+  history.replaceState(null, "", "/#settings");
+  api("gmail/finish", "POST", { url }).then(() => toast("Gmail connected"), (e) => toast(e.message)).finally(render);
+} else render();

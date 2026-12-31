@@ -1,0 +1,9 @@
+body { font: 16px system-ui, sans-serif; margin: 1rem; color: #000; background: #fff; }
+nav { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; }
+nav button { font: inherit; padding: .6rem 1.4rem; }
+section { display: inline-block; border: 1px dashed #888; padding: .15in; margin: 0 .1in .1in 0; break-inside: avoid; text-align: center; }
+h1 { font-size: 14pt; margin: 0 0 .08in; max-width: 3.4in; }
+p { font: 10pt ui-monospace, monospace; margin: .05in 0 0; }
+.codes { display: flex; align-items: center; justify-content: center; gap: .15in; }
+.codes > svg:first-child { width: 1in; height: 1in; }
+@media print { nav { display: none; } body { margin: 0; } }

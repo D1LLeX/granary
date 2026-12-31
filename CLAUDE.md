@@ -1,0 +1,36 @@
+# Working on Granary
+
+Self-hosted inventory for stored food, water, medicine and ammunition. Python (FastAPI) and SQLite, with a plain JavaScript front end. No build step: it must stay light enough for a Raspberry Pi and work without internet.
+
+## Run it without Docker
+```bash
+python3 -m venv .venv && . .venv/bin/activate      # Debian: apt install python3-venv
+pip install -r requirements.txt pytest
+python -m pytest -q
+GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
+```
+
+## Layout
+| Path | What |
+|---|---|
+| `app/main.py` | Web API, request checks, printable labels |
+| `app/inventory.py` | Check in/out, undo, totals |
+| `app/codes.py` | Barcode normalising; GS1 2D codes with expiration dates |
+| `app/lookup.py` | Open Food Facts and openFDA |
+| `app/alerts.py` | Gmail OAuth, ntfy, daily digest |
+| `app/db.py` | Schema and default settings |
+| `app/static/` | The screens |
+| `install.sh`, `compose.yml` | What users install |
+| `.github/workflows/ci.yml` | Tests, builds the amd64/arm64 image, then runs the real installer on machines with Docker removed |
+
+## Rules that aren't obvious
+- **Stock lives in lots** (item + place + date). Every change is an `events` row; one scan shares a `txn`, which is what undo reverses. Change stock through `inventory.py` only.
+- **`due_on` means "expires", or "rotate by" when the product has `rotate_days`.** The same field drives both kinds of warning.
+- **Macros are per serving**; `servings` is per package. Unknown is NULL, never 0, so incomplete items can be flagged.
+- Barcodes are stored in one canonical form (`codes.normalise`): UPC-A where possible. UPC-E is expanded.
+- Never hold a database transaction open during a network call.
+- The security policy blocks inline styles and scripts, including `style=` inside SVG. Product names come from the internet: insert them as text (`h()` in `app.js`, `escape()` in Python).
+- Every non-GET request needs the `X-Granary: 1` header. This blocks other websites from changing the inventory.
+- Tokens are write-only through the API.
+- Schema changes need a migration keyed on `PRAGMA user_version` in `db.init()`.
+- Measurements are US units (gallons).

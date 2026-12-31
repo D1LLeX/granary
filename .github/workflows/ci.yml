@@ -1,0 +1,82 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install -r requirements.txt pytest==9.2.0
+      - run: python -m pytest -q
+      - run: shellcheck install.sh
+  image:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+            type=semver,pattern={{version}}
+      - uses: docker/build-push-action@v6
+        with:
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+  installer:
+    # Runs the real one-line install on clean machines, including one without Docker.
+    needs: image
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Remove Docker
+        run: |
+          sudo systemctl stop docker docker.socket || true
+          sudo apt-get purge -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin moby-engine moby-cli moby-compose moby-buildx >/dev/null 2>&1 || dpkg -l | awk '/docker|moby|containerd/{print $2}' | xargs -r sudo apt-get purge -y -qq
+          sudo rm -f /usr/bin/docker /usr/local/bin/docker /usr/local/lib/docker/cli-plugins/docker-compose
+          hash -r; ! command -v docker
+      - name: Install with the one-line command
+        run: curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.sh" | sudo GRANARY_BRANCH=${{ github.sha }} GRANARY_PASSWORD="it's a \$ecret" bash
+      - name: Check in an item, update, and confirm it is still there
+        run: |
+          call() { curl -fsS -u "x:it's a \$ecret" -H 'X-Granary: 1' -H 'Content-Type: application/json' "$@"; }
+          call localhost:8420/api/products -d '{"name":"CI beans","category":"food","servings":2,"kcal":100}'
+          call localhost:8420/api/scan -d '{"code":"GRN-000001","mode":"in","qty":10}'
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.sh" | sudo GRANARY_BRANCH=${{ github.sha }} GRANARY_PORT=8421 bash
+          call localhost:8421/api/summary | tee /dev/stderr | grep -q '"days":1.0'
+          sudo docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}}' granary
+      - name: Back up, wipe, and restore using the README's commands
+        run: |
+          sudo docker cp granary:/data/granary.db ./granary-backup.db
+          (cd /opt/granary && sudo docker compose down -v && sudo docker compose up -d --wait)
+          sudo docker stop granary
+          sudo docker cp ./granary-backup.db granary:/data/granary.db
+          sudo docker run --rm -v granary_data:/data -u 0 --entrypoint chown ghcr.io/d1llex/granary:latest granary:granary /data/granary.db
+          sudo docker start granary
+          for _ in $(seq 20); do curl -fs localhost:8421/api/health && break; sleep 1; done
+          curl -fsS -u "x:it's a \$ecret" localhost:8421/api/summary | grep -q '"days":1.0'

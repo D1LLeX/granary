@@ -1,0 +1,5 @@
+fastapi==0.170.8
+uvicorn==0.58.0
+httpx==0.29.0
+segno==1.6.6
+python-barcode==0.16.1

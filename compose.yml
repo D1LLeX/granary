@@ -1,0 +1,20 @@
+name: granary
+services:
+  granary:
+    image: ${GRANARY_IMAGE:-ghcr.io/d1llex/granary:latest}
+    container_name: granary
+    restart: unless-stopped
+    ports:
+      - "${GRANARY_PORT:-8420}:8420"
+    environment:
+      TZ: ${TZ:-UTC}
+      GRANARY_PORT: ${GRANARY_PORT:-8420}
+      GRANARY_PASSWORD: ${GRANARY_PASSWORD:-}
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  data:
