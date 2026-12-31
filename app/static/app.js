@@ -53,6 +53,22 @@ function warnFields(kind, w) {
     },
   };
 }
+// A number with a unit beside it, so it can be typed as the label shows it. Stored in grams or gallons.
+const MEASURES = { weight: { lb: 453.59237, oz: 28.349523, g: 1, kg: 1000 }, volume: { gal: 1, qt: 0.25, "fl oz": 1 / 128, L: 0.26417205, ml: 0.00026417205 } };
+const SIZE_UNIT = { weight: [["kg", /\d\s*(kg|kilogram)/i], ["lb", /\d\s*(lb|pound)/i], ["oz", /\d\s*(oz|ounce)/i], ["g", /\d\s*(g|gram)s?\b/i]],
+  volume: [["fl oz", /\d\s*(fl\.?\s*)?(oz|ounce)/i], ["gal", /\d\s*gal/i], ["qt", /\d\s*(qt|quart)/i], ["ml", /\d\s*(ml|milliliter)/i], ["L", /\d\s*(l|liter|litre)s?\b/i]] };
+function measure(kind, label, base, unit, size) {
+  const by = MEASURES[kind];
+  unit ||= SIZE_UNIT[kind].find(([, re]) => re.test(size ?? ""))?.[0] ?? Object.keys(by)[0];
+  const shown = () => { const n = base / by[units.value], places = n < 1 ? 1000 : 100; return base ? Math.round(n * places) / places : ""; };
+  let typed = false;  // until then, changing the unit converts the saved amount instead of reinterpreting it
+  const amount = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", "aria-label": label, oninput: () => { typed = true; } });
+  const units = h("select", { "aria-label": `${label}: unit`, onchange: () => { if (!typed) amount.value = shown(); } }, Object.keys(by).map((u) => h("option", { value: u, selected: u === unit }, u)));
+  units.value = unit;
+  amount.value = shown();
+  return { el: h("div", {}, h("label", {}, label), h("div", { class: "measure" }, amount, units)), unit: () => units.value,
+    get: () => typed ? (Number(amount.value) > 0 ? Number(amount.value) * by[units.value] : null) : base || null };
+}
 const packSelect = (value) => h("select", {}, Object.entries(PACKAGING).map(([k, t]) => h("option", { value: k, selected: k === (value ?? "") }, t)));
 
 // "2.92 (about 146 servings)" once a package has been opened.
@@ -274,11 +290,12 @@ async function askAmount(p) {
     quick.replaceChildren(...UNITS[unit][1].map((n) => btn(`+ ${{ 0.25: "¼", 0.5: "½" }[n] ?? n}`, () => { amount.value = Math.round((Number(amount.value) + n) * 1000) / 1000; preview(); })), btn("Clear", () => { amount.value = ""; preview(); }));
     facts = {};
     const need = (key, label) => { facts[key] = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal" }); return field(label, facts[key]); };
+    const needSize = (key, kind, label) => { const m = facts[key] = measure(kind, label, null, "", p.size); m.unitKey = `${kind}_unit`; return m.el; };
     missing.replaceChildren(...(p.units[unit] ? [] : [
       ["cups", "servings"].includes(unit) && !p.servings && need("servings", p.category === "medicine" ? "Tablets or doses in a package" : "Servings in a package"),
       unit === "cups" && !p.serving_cups && need("serving_cups", "Cups in one serving (¼ cup = 0.25)"),
-      ["lb", "oz"].includes(unit) && need("net_lb", "Package weight (lb)"),
-      unit === "rounds" && need("rounds", "Rounds in a box"), unit === "gal" && need("gallons", "Gallons in a container")].filter(Boolean)));
+      ["lb", "oz"].includes(unit) && needSize("net_g", "weight", "Net weight of a package"),
+      unit === "rounds" && need("rounds", "Rounds in a box"), unit === "gal" && needSize("gallons", "volume", "Amount in a container")].filter(Boolean)));
     preview();
   };
   const use = async (n, u) => {
@@ -286,9 +303,10 @@ async function askAmount(p) {
     if (Object.keys(facts).length && u !== "each") {  // learn it once, from the label
       const add = {};
       for (const k in facts) {
-        const v = Number(facts[k].value);
+        const v = facts[k].get ? facts[k].get() : Number(facts[k].value);
         if (!(v > 0)) throw new Error("Fill in the missing detail from the label");
-        if (k === "net_lb") add.net_g = v * 453.59237; else add[k] = v;
+        add[k] = v;
+        if (facts[k].get) add[facts[k].unitKey] = facts[k].unit();
       }
       p = await api("products/" + p.id, "PUT", { ...p, bulk: !!p.bulk, ...add });
     }
@@ -412,16 +430,17 @@ async function openItem(id) {
 
 const FIELDS = {  // the essentials, then what's tucked away
   food: [[["servings", "Servings per package"], ["kcal", "Calories per serving"]],
-    [["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["serving_cups", "Cups per serving (¼ = 0.25)"], ["net_lb", "Package weight (lb)"]]],
-  water: [[["gallons", "Gallons per container"]], []],
+    [["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["serving_cups", "Cups per serving (¼ = 0.25)"], "weight"]],
+  water: [["volume"], []],
   medicine: [[["servings", "Tablets or doses per package"]], []],
   ammo: [[["caliber", "Caliber", "text"], ["rounds", "Rounds per box"]], []],
-  other: [[], [["net_lb", "Package weight (lb)"], ["gallons", "Gallons per container"]]],
+  other: [[], ["weight", "volume"]],
 };
 async function editItem(p, code, due_on) {
   const [s, places] = await Promise.all([api("settings"), loadPlaces()]);
   // Keep typed values when the category changes.
-  const v = { ...p, net_lb: p.net_g ? Math.round(p.net_g / 453.59237 * 1000) / 1000 : null, shelf_years: years(p.shelf_months), due_on };
+  const measures = { weight: measure("weight", "Net weight", p.net_g, p.weight_unit, p.size), volume: measure("volume", "Amount per container", p.gallons, p.volume_unit, p.size) };
+  const v = { ...p, shelf_years: years(p.shelf_months), due_on };
   if (!p.id) for (const k in opened) if (k.startsWith("form-")) delete opened[k];  // a new item starts tidy
   const pack = packSelect(p.packaging), bulk = h("input", { type: "checkbox", checked: !!p.bulk });
   const where = h("select", {}, places.map((l) => h("option", { value: l.id, selected: l.id === place }, l.name)));
@@ -437,6 +456,7 @@ async function editItem(p, code, due_on) {
   const draw = () => {
     for (const k in inputs) { v[k] = inputs[k].value; delete inputs[k]; }
     const cat = v.category, keeps = ["food", "other"].includes(cat), dated = keeps || cat === "medicine", [main, extra] = FIELDS[cat];
+    const one = (f) => measures[f]?.el ?? input(...f);
     const kinds = () => Number(inputs.rotate_days?.value) ? ["rotate"] : cat === "medicine" ? ["expires"] : keeps ? ["best_by", "shelf_life"] : ["best_by"];
     const showKinds = () => { for (const k in warn) warn[k].el.hidden = !kinds().includes(k); };
     show(h("h1", {}, p.id ? "Edit item" : "New item"), code && h("p", { class: "dim" }, "Barcode " + code), !p.id && !code && h("p", { class: "dim" }, "Granary will make a barcode and QR label for it."),
@@ -448,9 +468,9 @@ async function editItem(p, code, due_on) {
         else if (!p.id && was === "water" && r.value === "180") r.value = "";
         draw();
       } }, Object.entries(CATS).map(([k, t]) => h("option", { value: k, selected: k === cat }, t)))),
-      input("name", "Name", "text", "wide"), input("brand", "Brand", "text"), input("size", "Package size", "text"), main.map((f) => input(...f))),
+      input("name", "Name", "text", "wide"), input("brand", "Brand", "text"), input("size", "Package size", "text"), main.map(one)),
       cat === "other" && h("p", { class: "dim" }, "For fuel, batteries, bleach and anything else. To be reminded to swap or refresh it, fill in \"Rotate every\" under Dates."),
-      extra.length > 0 && section("form-more", cat === "food" ? "Nutrition and measuring" : "Measuring", cat === "food" ? "Protein, carbs, fat, cups, weight" : "Weight, gallons", false, h("div", { class: "fields" }, extra.map((f) => input(...f)))),
+      extra.length > 0 && section("form-more", cat === "food" ? "Nutrition and measuring" : "Measuring", cat === "food" ? "Protein, carbs, fat, cups, weight" : "Weight, volume", false, h("div", { class: "fields" }, extra.map(one))),
       section("form-dates", keeps ? "Best by and shelf life" : cat === "medicine" ? "Expiration" : "Dates and rotation",
         () => list(!p.id && dated && val("due_on") && showDate(val("due_on")), dated && Number(val("shelf_years")) > 0 && `${val("shelf_years")} year${Number(val("shelf_years")) === 1 ? "" : "s"}`, Number(val("rotate_days")) > 0 && `Rotate every ${val("rotate_days")} days`) || "Not set", !!due_on,
         h("div", { class: "fields" }, !p.id && dated && input("due_on", cat === "medicine" ? "Expires" : "Best by", "date"),
@@ -470,10 +490,11 @@ async function editItem(p, code, due_on) {
   if (!p.id && v.category === "water") v.rotate_days = 180;
   const save = async () => {
     for (const k in inputs) v[k] = inputs[k].value;
-    const body = { category: v.category, bulk: bulk.checked, packaging: pack.value, shelf_months: months(v.shelf_years), warn: {}, net_g: Number(v.net_lb) ? Number(v.net_lb) * 453.59237 : null };
+    const body = { category: v.category, bulk: bulk.checked, packaging: pack.value, shelf_months: months(v.shelf_years), warn: {},
+      net_g: measures.weight.get(), weight_unit: measures.weight.unit(), gallons: measures.volume.get(), volume_unit: measures.volume.unit() };
     for (const k in warn) if (!warn[k].usual.checked) body.warn[k] = warn[k].read();
     for (const k of ["name", "brand", "size", "notes", "caliber"]) body[k] = v[k] ?? "";
-    for (const k of ["servings", "serving_cups", "kcal", "protein", "carbs", "fat", "gallons", "rounds", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
+    for (const k of ["servings", "serving_cups", "kcal", "protein", "carbs", "fat", "rounds", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
     if (!body.name.trim()) throw new Error("Give the item a name");
     if (p.id) { await api("products/" + p.id, "PUT", body); toast("Saved"); return openItem(p.id); }
     const made = await api("products", "POST", { ...body, code }), due = inputs.due_on?.value;

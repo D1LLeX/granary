@@ -75,6 +75,7 @@ dialog > * + * { margin-top: 1rem; }
 .lot { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .6rem; align-items: end; padding: .7rem 0; }
 .amount { display: grid; grid-template-columns: minmax(8rem, 1fr) auto; gap: .8rem; align-items: center; }
 .amount input { font-size: 1.8rem; font-weight: 700; min-height: 3.6rem; }
+.measure { display: grid; grid-template-columns: 1fr 5.5rem; gap: .4rem; margin-top: .2rem; }
 .notes { white-space: pre-line; }
 code { overflow-wrap: anywhere; color: var(--lamp); }
 .panel > .row + .inside { padding: .8rem 0 0; }

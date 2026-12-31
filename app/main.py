@@ -116,6 +116,8 @@ class ProductIn(BaseModel):
     fat: Amount | None = None
     gallons: Amount | None = None
     net_g: Amount | None = None
+    weight_unit: Literal["", "lb", "oz", "g", "kg"] = ""  # how net_g and gallons were typed in
+    volume_unit: Literal["", "gal", "qt", "fl oz", "L", "ml"] = ""
     serving_cups: Amount | None = None
     bulk: bool = False
     rounds: Annotated[int, Field(ge=0, le=10**7)] | None = None

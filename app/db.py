@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS products (
   gallons REAL,                                                  -- per unit
   rounds INTEGER, caliber TEXT NOT NULL DEFAULT '',              -- per unit
   net_g REAL, serving_cups REAL,                                 -- for using part of a package
+  weight_unit TEXT NOT NULL DEFAULT '', volume_unit TEXT NOT NULL DEFAULT '',  -- as typed, for display only
   bulk INTEGER NOT NULL DEFAULT 0,                               -- ask how much at check-out
   packaging TEXT NOT NULL DEFAULT '',                            -- usual packaging and shelf life,
   shelf_months INTEGER,                                          -- copied to new lots
@@ -57,7 +58,7 @@ CREATE TABLE IF NOT EXISTS notified (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-SCHEMA_VERSION = 3  # bump with a migration in init() when the schema changes
+SCHEMA_VERSION = 4  # bump with a migration in init() when the schema changes
 
 DEFAULTS = {
     "household": [
@@ -135,6 +136,9 @@ def init():
             c.execute("INSERT OR REPLACE INTO settings VALUES ('warn',?)",
                       (json.dumps({k: {"alert": True, "days": days, "soon": max(days)} for k in DEFAULTS["warn"]}),))
             c.execute("DELETE FROM settings WHERE key='alert_days'")
+    if version in (1, 2, 3):  # 0.4.1: remember the unit typed for weight and volume
+        for col in ("weight_unit", "volume_unit"):
+            c.execute(f"ALTER TABLE products ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
     c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()
     c.close()

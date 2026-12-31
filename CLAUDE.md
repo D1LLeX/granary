@@ -35,6 +35,7 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 - **Alert settings are kept per kind of date** (`best_by`, `shelf_life`, `expires`, `rotate`): defaults in the `warn` setting, and only the differences in a product's `warn`. Read them through `inventory.warn_settings`.
 - **Tags are worked out from the dates** in `inventory.tags`, never stored. They don't depend on alerts being on.
 - **Quantities are always in packages**, and can be fractions: a cup from a 5 lb bag is 0.08. Convert through `units.per_package`; never store cups or pounds as stock.
+- **Weight is stored in grams (`net_g`) and volume in gallons**, whatever unit was typed. `weight_unit` and `volume_unit` only control how the form shows them.
 - **Macros are per serving**; `servings` is per package. Unknown is NULL, never 0, so incomplete items can be flagged.
 - Barcodes are stored in one canonical form (`codes.normalise`): UPC-A where possible. UPC-E is expanded.
 - **Releasing:** raise `__version__` and add a matching `CHANGELOG.md` section. GitHub publishes the release once every test passes, and that is what "Check for updates" finds.

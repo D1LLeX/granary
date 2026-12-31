@@ -469,7 +469,8 @@ def old_schema():
     """The tables as they were in 0.3."""
     s = db.SCHEMA.replace("shelf_months INTEGER,                                          -- copied", "shelf_days INTEGER, -- copied")
     s = s.replace("packed_on TEXT, shelf_months INTEGER, ", "")
-    return "\n".join(l for l in s.splitlines() if not l.strip().startswith(("packaging TEXT", "warn TEXT")))
+    assert "  weight_unit TEXT" in s
+    return "\n".join(l for l in s.splitlines() if not l.strip().startswith(("packaging TEXT", "warn TEXT", "weight_unit TEXT")))
 
 
 def test_upgrade_from_first_schema(tmp_path, monkeypatch):
@@ -751,3 +752,25 @@ def test_no_update_if_the_backup_fails(api, host, monkeypatch):
 def test_this_version_is_in_the_changelog():
     from pathlib import Path
     assert f"\n## {__version__}\n" in Path("CHANGELOG.md").read_text()
+
+
+# --- units ---
+
+def test_units_are_remembered(api):
+    p = api.post("/api/products", json={"name": "Soup", "category": "food", "net_g": 15 * units.GRAMS["oz"], "weight_unit": "oz"}).json()
+    assert p["weight_unit"] == "oz" and p["units"]["oz"] == pytest.approx(15) and p["units"]["lb"] == pytest.approx(.9375)
+    assert api.post("/api/products", json={"name": "x", "category": "food", "weight_unit": "stone"}).status_code == 422
+
+
+def test_upgrade_from_0_4_0(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setenv("GRANARY_DB", str(tmp_path / "old.db"))
+    c = sqlite3.connect(tmp_path / "old.db")
+    c.executescript("\n".join(l for l in db.SCHEMA.splitlines() if "weight_unit" not in l)
+                    + "PRAGMA user_version=3; INSERT INTO products(name,category,net_g,shelf_months) VALUES ('Rice','food',2268,24);")
+    c.close()
+    db.init()
+    db.init()
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM products").fetchone()
+        assert (row["net_g"], row["shelf_months"], row["weight_unit"], row["volume_unit"]) == (2268, 24, "", "")

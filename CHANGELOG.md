@@ -1,5 +1,8 @@
 # Changes
 
+## 0.4.1
+- Enter package weight in lb, oz, g or kg, and container size in gallons, quarts, fl oz, liters or ml. No converting needed.
+
 ## 0.4.0
 - Update Granary from Settings, with no command to run.
 - Best by date, packaging and approximate shelf life for each batch.
