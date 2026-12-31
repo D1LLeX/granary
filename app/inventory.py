@@ -209,13 +209,12 @@ def summary(c) -> dict:
             incomplete[r["product_id"]] = {"id": r["product_id"], "name": r["name"], "category": r["category"]}
         warn = warn_settings(s, r)
         for kind, on in dates_of(r).items():
+            if kind == "best_by" and r["ends_on"]:
+                continue  # its shelf life decides
             left = days_left(on, today)
-            if kind == "best_by" and left < 0 and r["ends_on"]:
-                continue  # still within its shelf life
             if left <= warn[kind]["soon"]:
                 due.append({"lot_id": r["id"], "product_id": r["product_id"], "name": r["name"], "brand": r["brand"],
-                            "qty": r["qty"], "kind": kind, "due_on": on, "days_left": left, "location": r["location"],
-                            "ends_on": r["ends_on"]})
+                            "qty": r["qty"], "kind": kind, "due_on": on, "days_left": left, "location": r["location"]})
     people = sum(g["count"] for g in s["household"])
     daily = sum(g["count"] * g["kcal"] for g in s["household"])
     food["daily_kcal"] = daily

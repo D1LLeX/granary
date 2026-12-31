@@ -144,7 +144,7 @@ def pending(c, s: dict, channel: str, today: date) -> list[dict]:
     return sorted(out, key=lambda i: i["due_on"])
 
 
-HEADINGS = {"expires": "Expires", "shelf_life": "End of shelf life", "best_by": "Best by", "rotate": "Rotate"}
+HEADINGS = {"expires": "Expires", "shelf_life": "End of Shelf Life", "best_by": "Best By", "rotate": "Rotate"}
 
 
 def compose(items: list[dict]) -> tuple[str, str]:
@@ -157,7 +157,7 @@ def compose(items: list[dict]) -> tuple[str, str]:
     parts = [f"{title}:\n" + "\n".join(line(i) for i in items if i["kind"] == kind)
              for kind, title in HEADINGS.items() if any(i["kind"] == kind for i in items)]
     n = len({i["id"] for i in items})
-    return f"Granary: {n} item{'s' * (n != 1)} to use or rotate", "\n\n".join(parts)
+    return f"Granary: {n} Item{'s' * (n != 1)} to Use or Rotate", "\n\n".join(parts)
 
 
 def run(today: date | None = None) -> dict:

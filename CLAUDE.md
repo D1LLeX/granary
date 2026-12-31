@@ -46,4 +46,5 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 - Tokens are write-only through the API, and are stripped from backups. A new secret setting must be added to `SECRETS` in `backups.py`.
 - Schema changes need a migration keyed on `PRAGMA user_version` in `db.init()`, and a higher `SCHEMA_VERSION`. Restoring an old backup runs the same migration.
 - Brand: the lantern with a grain for a flame. Logo files come from `brand/build.py`; edit that, not the SVGs. Below about 32 px use `favicon.svg`. Lamp yellow `#ffc93c` is the only accent; green and orange are reserved for check in and check out. No military theme.
+- Text: Title Case for headings, buttons, labels and short notes; ordinary sentences stay as sentences.
 - Measurements are US units (gallons).

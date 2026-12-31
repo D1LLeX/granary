@@ -519,7 +519,7 @@ def test_past_best_by_but_within_shelf_life(api):
     lot = scan(api, code, due_on=day(5))["product"]["lots"][0]
     base = {"qty": 1, "location_id": None}
     s = api.get("/api/summary").json()
-    assert [(d["kind"], d["due_on"]) for d in s["due"]] == [("best_by", day(5))]
+    assert s["due"] == []  # the front page goes by shelf life when there is one
     api.put(f"/api/lots/{lot['id']}", json={**base, "due_on": day(-5), "packed_on": day(-100)})
     s = api.get("/api/summary").json()
     assert s["due"] == [] and s["food"]["kcal_past_due"] == 0
@@ -583,8 +583,8 @@ def cfg(alert=True, days=(60, 30, 7, 0), soon=60):
     return {"alert": alert, "days": list(days), "soon": soon}
 
 
-@pytest.mark.parametrize("on,want", [(("best_by", "shelf_life"), ["Best by", "End of shelf life"]), (("best_by",), ["Best by"]),
-                                     (("shelf_life",), ["End of shelf life"]), ((), [])])
+@pytest.mark.parametrize("on,want", [(("best_by", "shelf_life"), ["Best By", "End of Shelf Life"]), (("best_by",), ["Best By"]),
+                                     (("shelf_life",), ["End of Shelf Life"]), ((), [])])
 def test_alerts_for_each_date(api, monkeypatch, on, want):
     sent = []
     monkeypatch.setitem(alerts.SENDERS, "ntfy", lambda s, title, text: sent.append(text))
@@ -814,3 +814,12 @@ def test_same_item_with_two_expirations(api):
     assert r.status_code == 409 and r.json()["detail"] == "Only 0.75 packages left"
     assert api.post(url, json={"amount": 1, "unit": "each", "lot_id": 9999}).status_code == 409
     assert api.post(url, json={"amount": 1, "unit": "each"}).json()["taken"][0]["due_on"] == day(30)
+
+
+def test_front_page_goes_by_shelf_life_then_best_by(api):
+    p, code = food(api)
+    scan(api, code, due_on=day(5), packaging="mylar_o2", shelf_months=300)  # long shelf life: not listed
+    scan(api, code, due_on=day(400), shelf_months=1)
+    scan(api, code, due_on=day(6))
+    due = api.get("/api/summary").json()["due"]
+    assert [(d["kind"], d["due_on"]) for d in due] == [("best_by", day(6)), ("shelf_life", months(1))]

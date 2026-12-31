@@ -528,7 +528,7 @@ def test_alert(channel: Literal["gmail", "ntfy"]):
         s = db.get_settings(c)
     if channel not in alerts.channels(s):
         raise HTTPException(409, "Finish setting this up first")
-    alerts.SENDERS[channel](s, "Granary test", "Alerts are working. Expiration and rotation warnings will arrive here.")
+    alerts.SENDERS[channel](s, "Granary Test", "Alerts are working. Expiration and rotation warnings will arrive here.")
     return {"ok": True}
 
 
@@ -547,7 +547,7 @@ def send_shopping():
     if not text:
         raise HTTPException(409, "There's nothing to buy")
     for ch in alerts.channels(s):
-        alerts.SENDERS[ch](s, "Granary: shopping list", text)
+        alerts.SENDERS[ch](s, "Granary: Shopping List", text)
     return {"ok": True}
 
 
@@ -647,7 +647,7 @@ def label_page(cards):
 
 @app.get("/labels/cards")
 def control_cards():
-    return label_page([("Check in", "GRANARY-IN"), ("Check out", "GRANARY-OUT"), ("Undo last scan", "GRANARY-UNDO")])
+    return label_page([("Check In", "GRANARY-IN"), ("Check Out", "GRANARY-OUT"), ("Undo Last Scan", "GRANARY-UNDO")])
 
 
 @app.get("/labels/{product_id}")

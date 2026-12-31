@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | su
 
 This installs Docker if it's missing, starts Granary, and prints the address to open.
 
-**To update**, open **Settings** and press **Check for updates**. Your inventory is backed up first. Running the install command again also works.
+**To update**, open **Settings** and press **Check for Updates**. Your inventory is backed up first. Running the install command again also works.
 
 To use another port or set a password:
 
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | su
 - **Uses up first what runs out of time first.** Checking out tells you which one to take, and from where.
 - **Prints barcode and QR labels** for things without one, such as buckets of rice or water jugs.
 - **Cases:** one barcode can count as 12 cans.
-- **Hands-free cards:** print the "Check in", "Check out" and "Undo" cards from Settings and scan them to switch modes.
+- **Hands-free cards:** print the "Check In", "Check Out" and "Undo" cards from Settings and scan them to switch modes.
 
 ## Good to know
 

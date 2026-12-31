@@ -17,7 +17,7 @@ Some products, such as TrueNAS, have one Google app shared by all their users. G
 1. In Granary, open **Settings**. Under **Gmail**, paste the client ID and secret, enter the address to send alerts to, and press **Connect Gmail**.
 2. Google warns that it hasn't verified the app. That's expected, because the app is yours. Choose **Advanced**, then **Go to Granary**, and allow it to send email.
 3. If you're on the same computer Granary runs on, you're done. On any other device, the browser ends on a **page that won't load**. That's expected: copy the whole address of that page, paste it into Granary, and press **Finish**.
-4. Press **Send a test**.
+4. Press **Send a Test**.
 
 ## If alerts stop
 

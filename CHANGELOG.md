@@ -1,5 +1,9 @@
 # Changes
 
+## 0.4.2
+- "Use or Rotate Soon" goes by shelf life, or by the best by date when no shelf life is set.
+- Title Case for headings, buttons and labels.
+
 ## 0.4.1
 - Enter package weight in lb, oz, g or kg, and container size in gallons, quarts, fl oz, liters or ml. No converting needed.
 - Serving sizes are saved, and shown when you check items out.
