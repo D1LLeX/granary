@@ -514,9 +514,37 @@ async function shopping() {
   ];
 }
 
+// --- Updates -----------------------------------------------------------------
+async function waitForUpdate(say, from) {
+  say(h("p", {}, "Updating. This usually takes a minute or two, and Granary will be unavailable for a few seconds. This page reloads when it's done."));
+  for (const end = Date.now() + 30 * 60000; Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 3000));
+    let u;
+    try { u = await api("update"); } catch { continue; }  // restarting
+    if (u.version !== from || u.state === "ok") return location.reload();
+    if (u.state === "failed") break;
+  }
+  say(h("p", { class: "bad" }, "The update didn't finish. Your inventory is safe, and was backed up first. To see why, run this on the machine Granary is on: "), h("p", {}, h("code", {}, "sudo journalctl -u granary-update -n 50")));
+}
+function updatePanel(now) {
+  const out = h("div", { class: "inside" }), say = (...kids) => out.replaceChildren(...kids.flat(Infinity).filter(Boolean));
+  const check = btn("Check for updates", async () => {
+    say(h("p", { class: "dim" }, "Checking…"));
+    let u;
+    try { u = await api("update/check", "POST"); } catch (e) { return say(h("p", { class: "bad" }, e.message)); }
+    if (!u.newer) return say(h("p", {}, "You have the latest version."));
+    say(h("p", {}, h("b", { class: "soon" }, `Version ${u.latest} is available.`)), u.notes && h("p", { class: "notes" }, u.notes),
+      u.can_update ? [h("p", { class: "dim" }, "Your inventory is backed up first."), btn("Update now", async () => { await api("update", "POST"); await waitForUpdate(say, u.version); }, "main")]
+        : [h("p", {}, "This copy can't update itself. If you installed it with the one-line command, run that command again once, and the button will work from then on. Otherwise, update it where you installed it, such as the TrueNAS Apps page."),
+          h("p", {}, h("code", {}, "curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | sudo bash"))]);
+  });
+  if (now.state === "running") waitForUpdate(say, now.version);
+  return h("div", { class: "panel" }, h("h2", {}, "Updates"), h("p", { class: "dim" }, `You have Granary ${now.version}.`), h("div", { class: "row" }, check), out);
+}
+
 // --- Settings ----------------------------------------------------------------
 async function settings() {
-  const [s, places, log, bk] = await Promise.all([api("settings"), api("locations"), api("history"), api("backups")]);
+  const [s, places, log, bk, up] = await Promise.all([api("settings"), api("locations"), api("history"), api("backups"), api("update")]);
   const goalFood = h("input", { type: "number", min: 0, value: s.goal_food_days || "" }), goalWater = h("input", { type: "number", min: 0, value: s.goal_water_days || "" });
   const pick = h("select", {}, bk.files.map((f) => h("option", { value: f.name }, `${f.modified}${f.name.includes("before-restore") ? " (before a restore)" : ""} · ${f.name}`)));
   const save = async (values) => { await api("settings", "PUT", values); toast("Saved"); await render(); };
@@ -572,7 +600,7 @@ async function settings() {
       h("p", { class: "row" }, h("a", { class: "btn", href: "/labels/cards" }, "Print check-in and check-out cards"))),
     h("div", { class: "panel" }, h("h2", {}, "Recent activity"), h("ul", { class: "list" }, log.map((e) => h("li", { class: "item" }, h("span", {}, e.name, h("small", {}, `${e.ts}${e.undone ? " · undone" : ""}`)),
       h("span", {}, { in: "In", out: "Out", adjust: "Adjusted", rotate: "Rotated" }[e.action], e.delta ? ` ${num(Math.abs(e.delta), 2)}` : ""))))),
-    h("p", { class: "dim" }, "Granary " + s.version),
+    updatePanel(up),
   ];
 }
 

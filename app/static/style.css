@@ -75,6 +75,9 @@ dialog > * + * { margin-top: 1rem; }
 .lot { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .6rem; align-items: end; padding: .7rem 0; }
 .amount { display: grid; grid-template-columns: minmax(8rem, 1fr) auto; gap: .8rem; align-items: center; }
 .amount input { font-size: 1.8rem; font-weight: 700; min-height: 3.6rem; }
+.notes { white-space: pre-line; }
+code { overflow-wrap: anywhere; color: var(--lamp); }
+.panel > .row + .inside { padding: .8rem 0 0; }
 [hidden] { display: none !important; }
 details { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 8px; }
 summary { display: flex; flex-wrap: wrap; gap: .1rem 1rem; align-items: center; justify-content: space-between; min-height: 3.2rem; padding: .6rem 1rem; cursor: pointer; border-radius: 8px; }

@@ -20,6 +20,7 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 | `app/lookup.py` | Open Food Facts and openFDA |
 | `app/alerts.py` | Gmail OAuth, ntfy, the warning digest |
 | `app/backups.py` | Nightly backups, pruning, restore |
+| `app/updates.py` | Checks GitHub releases; asks the host to update |
 | `app/scheduler.py` | Runs the backup and the warnings once a day |
 | `app/db.py` | Schema and default settings |
 | `app/static/` | The screens |
@@ -36,6 +37,8 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 - **Quantities are always in packages**, and can be fractions: a cup from a 5 lb bag is 0.08. Convert through `units.per_package`; never store cups or pounds as stock.
 - **Macros are per serving**; `servings` is per package. Unknown is NULL, never 0, so incomplete items can be flagged.
 - Barcodes are stored in one canonical form (`codes.normalise`): UPC-A where possible. UPC-E is expanded.
+- **Releasing:** raise `__version__` and add a matching `CHANGELOG.md` section. GitHub publishes the release once every test passes, and that is what "Check for updates" finds.
+- **The app never gets the Docker socket.** "Update now" creates `/update/ask/request`; `granary-update.path` on the host then runs `install.sh`. Never read anything from that file, and never write as root into `ask`, which the container controls.
 - Never hold a database transaction open during a network call.
 - The security policy blocks inline styles and scripts, including `style=` inside SVG. Product names come from the internet: insert them as text (`h()` in `app.js`, `escape()` in Python).
 - Every non-GET request needs the `X-Granary: 1` header. This blocks other websites from changing the inventory.

@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
-from . import __version__, alerts, backups, codes, db, inventory, lookup, scheduler, units
+from . import __version__, alerts, backups, codes, db, inventory, lookup, scheduler, units, updates
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # its request log would include barcodes
@@ -74,6 +74,11 @@ async def alert_error(_, e):
 
 @app.exception_handler(backups.BackupError)
 async def backup_error(_, e):
+    return JSONResponse({"detail": str(e)}, 409)
+
+
+@app.exception_handler(updates.UpdateError)
+async def update_error(_, e):
     return JSONResponse({"detail": str(e)}, 409)
 
 
@@ -550,6 +555,25 @@ def back_up_now():
 def restore_backup(body: RestoreIn):
     backups.restore(body.name)
     return {"ok": True}
+
+
+@app.get("/api/update")
+def update_status():
+    return updates.status()
+
+
+@app.post("/api/update/check")
+def check_for_updates():
+    return updates.check()
+
+
+@app.post("/api/update")
+def update_now():
+    if not updates.status()["can_update"]:
+        raise updates.UpdateError("This copy of Granary can't update itself")
+    backups.run()  # stops here if the inventory can't be saved first
+    updates.request()
+    return updates.status()
 
 
 @app.get("/api/backup")

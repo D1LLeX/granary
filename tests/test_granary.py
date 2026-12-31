@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alerts, backups, codes, db, inventory, lookup, scheduler, units
+from app import __version__, alerts, backups, codes, db, inventory, lookup, scheduler, units, updates
 from app.main import app
 
 BEANS = {"name": "Baked Beans", "brand": "Bush", "category": "food", "servings": 6, "kcal": 150,
@@ -685,3 +685,69 @@ def test_upgrade_turns_estimated_dates_into_shelf_life(tmp_path, monkeypatch):
         assert [r[0] for r in c.execute("SELECT shelf_months FROM products ORDER BY id")] == [24, 24, 3]
         s = db.get_settings(c)
         assert s["warn"]["rotate"] == cfg(days=[45, 5], soon=45) and "alert_days" not in s
+
+
+# --- updates ---
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    """The folders install.sh sets up."""
+    monkeypatch.setenv("GRANARY_UPDATE", str(tmp_path / "update"))
+    for d in ("ask", "state"):
+        (tmp_path / "update" / d).mkdir(parents=True)
+    (tmp_path / "update/state/status").write_text("ready\n")
+    return tmp_path / "update"
+
+
+def github(monkeypatch, code=200, **body):
+    import httpx
+    monkeypatch.setattr(updates.httpx, "get", lambda *a, **k: httpx.Response(code, json=body))
+
+
+@pytest.mark.parametrize("tag,newer", [("v99.0.0", True), (f"v{__version__}", False), ("v0.0.9", False), ("v0.10.0", True)])
+def test_check_for_updates(api, host, monkeypatch, tag, newer):
+    github(monkeypatch, tag_name=tag, body="- New things")
+    r = api.post("/api/update/check").json()
+    assert (r["newer"], r["latest"], r["can_update"], r["notes"]) == (newer, tag[1:], True, "- New things")
+
+
+def test_check_when_github_is_unavailable(api, monkeypatch):
+    github(monkeypatch, 403, message="rate limit")
+    assert api.post("/api/update/check").status_code == 409
+
+    def down(*a, **k):
+        raise updates.httpx.ConnectError("no")
+    monkeypatch.setattr(updates.httpx, "get", down)
+    assert "online" in api.post("/api/update/check").json()["detail"]
+
+
+def test_update_request(api, host):
+    assert api.post("/api/update").json()["state"] == "running"
+    assert (host / "ask/request").exists() and len(api.get("/api/backups").json()["files"]) == 1
+    assert api.post("/api/update").status_code == 409  # already running
+    import os
+    old = (host / "ask/request").stat().st_mtime - 200
+    os.utime(host / "ask/request", (old, old))
+    assert api.get("/api/update").json()["state"] == "failed"  # nothing on the host picked it up
+    assert api.post("/api/update").json()["state"] == "running"
+    (host / "ask/request").unlink()
+    (host / "state/status").write_text("ok\n")
+    assert api.get("/api/update").json()["state"] == "ok"
+
+
+def test_no_update_without_the_host_service(api, tmp_path, monkeypatch):
+    monkeypatch.setenv("GRANARY_UPDATE", str(tmp_path / "nothing"))
+    assert not api.get("/api/update").json()["can_update"]
+    assert api.post("/api/update").status_code == 409
+
+
+def test_no_update_if_the_backup_fails(api, host, monkeypatch):
+    def fail():
+        raise backups.BackupError("full")
+    monkeypatch.setattr(backups, "run", fail)
+    assert api.post("/api/update").status_code == 409 and not (host / "ask/request").exists()
+
+
+def test_this_version_is_in_the_changelog():
+    from pathlib import Path
+    assert f"\n## {__version__}\n" in Path("CHANGELOG.md").read_text()

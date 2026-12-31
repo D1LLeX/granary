@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Granary installer. Installs Docker if it's missing, then starts Granary.
 #   curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | sudo bash
-# Run it again at any time to update. Your inventory and settings are kept.
+# Run it again at any time to update, or use the button in Settings. Your inventory and settings are kept.
 # Options, given after "sudo": GRANARY_PORT=8420  GRANARY_PASSWORD=...  GRANARY_BACKUP_DIR=/path
 set -euo pipefail
 
@@ -87,6 +87,9 @@ configure() {
   BACKUPS="${BACKUPS:-$DIR/backups}"
   # 10001 is the unprivileged user Granary runs as. An existing folder's owner is left alone.
   [ -d "$BACKUPS" ] || install -d -o 10001 -g 10001 -m 700 "$BACKUPS"
+  # Granary may write to "ask" but not to "state", so it can't trick the root updater into writing elsewhere.
+  install -d -m 755 "$DIR/update" "$DIR/update/state"
+  install -d -o 10001 -g 10001 -m 700 "$DIR/update/ask"
   PORT="$(sed -n "s/^GRANARY_PORT='\(.*\)'$/\1/p" "$DIR/.env")"
   if [ -z "$(docker ps -q -f name='^granary$')" ] && port_busy "$PORT"; then
     die "Port $PORT is in use by something else. Pick another, for example:
@@ -95,6 +98,62 @@ configure() {
   curl -fsSL "https://raw.githubusercontent.com/$REPO/$BRANCH/compose.yml" -o "$DIR/compose.yml.new" \
     || die "Couldn't download Granary's settings file from GitHub."
   mv "$DIR/compose.yml.new" "$DIR/compose.yml"
+}
+
+# Lets the "Update now" button work: a file from Granary starts this same installer.
+install_updater() {
+  if [ ! -d /run/systemd/system ]; then
+    rm -f "$DIR/update/state/status"
+    say "No systemd here, so update by running this command again instead of with the button in Settings"
+    return
+  fi
+  # A new file each time, because this may be running from the old one.
+  cat > "$DIR/update.sh.new" <<'EOF'
+#!/usr/bin/env bash
+# Started by granary-update.path when someone presses "Update now". Written by install.sh.
+set -uo pipefail
+UPDATE=/opt/granary/update
+state() { echo "$1" > "$UPDATE/state/status.new" && chmod 644 "$UPDATE/state/status.new" && mv "$UPDATE/state/status.new" "$UPDATE/state/status"; }
+main() {
+  state running
+  rm -rf "$UPDATE/ask/request"
+  local script; script="$(mktemp)"
+  if curl -fsSL "https://raw.githubusercontent.com/D1LLeX/granary/$GRANARY_BRANCH/install.sh" -o "$script" && bash "$script"; then
+    state ok
+  else
+    state failed
+  fi
+  rm -f "$script"
+}
+main; exit
+EOF
+  mv "$DIR/update.sh.new" "$DIR/update.sh"
+  cat > /etc/systemd/system/granary-update.service <<EOF
+[Unit]
+Description=Update Granary
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+Environment=HOME=/root GRANARY_BRANCH=$BRANCH
+ExecStart=/usr/bin/env bash $DIR/update.sh
+TimeoutStartSec=30min
+EOF
+  cat > /etc/systemd/system/granary-update.path <<EOF
+[Unit]
+Description=Watch for update requests from Granary
+[Path]
+PathExists=$DIR/update/ask/request
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 644 /etc/systemd/system/granary-update.service /etc/systemd/system/granary-update.path
+  systemctl daemon-reload
+  systemctl enable -q granary-update.path
+  systemctl restart granary-update.path
+  if [ "$(cat "$DIR/update/state/status" 2>/dev/null)" != running ]; then
+    echo ready > "$DIR/update/state/status"
+    chmod 644 "$DIR/update/state/status"
+  fi
 }
 
 start() {
@@ -115,6 +174,7 @@ main() {
   install_docker
   configure
   start
+  install_updater
   local ip; ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
   echo
   say "Granary is running. Open one of these in a browser:"

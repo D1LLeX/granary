@@ -17,7 +17,9 @@ On a 64-bit Debian, Ubuntu, Fedora or Raspberry Pi OS machine:
 curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | sudo bash
 ```
 
-This installs Docker if it's missing, starts Granary, and prints the address to open. **Run the same command again to update**; your inventory is kept.
+This installs Docker if it's missing, starts Granary, and prints the address to open.
+
+**To update**, open **Settings** and press **Check for updates**. Your inventory is backed up first. Running the install command again also works.
 
 To use another port or set a password:
 
@@ -66,12 +68,15 @@ Backups leave out your Gmail and ntfy sign-ins, so on a new machine you connect 
 Remove Granary. **This deletes your inventory and its local backups:**
 
 ```bash
-cd /opt/granary && sudo docker compose down -v && cd / && sudo rm -r /opt/granary
+sudo systemctl disable --now granary-update.path
+sudo rm /etc/systemd/system/granary-update.*
+sudo docker compose --project-directory /opt/granary down -v && sudo rm -r /opt/granary
 ```
 
 ## More
 
 - [Set up Gmail alerts](docs/gmail.md)
+- [Changes in each version](CHANGELOG.md)
 - [Roadmap](docs/roadmap.md): Raspberry Pi kiosk, meal suggestions
 - [Working on the code](CLAUDE.md)
 

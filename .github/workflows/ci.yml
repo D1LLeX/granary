@@ -79,3 +79,29 @@ jobs:
           call localhost:8421/api/summary | grep -q '"days":0.0'
           call localhost:8421/api/backups/restore -d "{\"name\":\"$name\"}"
           call localhost:8421/api/summary | grep -q '"days":1.0'
+      - name: Update with the button
+        run: |
+          call() { curl -fsS -u "x:it's a \$ecret" -H 'X-Granary: 1' "$@"; }
+          call localhost:8421/api/update | tee /dev/stderr | grep -q '"can_update":true,"state":"ready"'
+          call -X POST localhost:8421/api/update
+          for _ in $(seq 60); do
+            sleep 3; state=$(call localhost:8421/api/update || true); echo "$state"
+            case "$state" in *'"ok"'*|*'"failed"'*) break ;; esac
+          done
+          sudo journalctl -u granary-update --no-pager | tail -30
+          [[ "$state" == *'"ok"'* ]]
+          call localhost:8421/api/summary | grep -q '"days":1.0'
+  release:
+    # "Check for updates" looks at releases, so a version is only offered once everything above has passed.
+    needs: installer
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release this version if it's new
+        run: |
+          v=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' app/__init__.py); [ -n "$v" ]
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v is already released"; exit; fi
+          awk -v v="## $v" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md; [ -s notes.md ]
+          gh release create "v$v" --target "$GITHUB_SHA" --title "Granary $v" --notes-file notes.md

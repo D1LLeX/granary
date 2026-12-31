@@ -10,7 +10,7 @@ Nightly backups with restore, rotation schedules for any item, storage goals and
 Checking out part of a package, choosing from a list, and bulk items that ask how much was used.
 
 ## Done: 0.4
-Best by date, packaging and approximate shelf life for each batch, with alerts you can set for each kind of date and each item. Automatic tags. Forms split into sections.
+Best by date, packaging and approximate shelf life for each batch, with alerts you can set for each kind of date and each item. Automatic tags. Forms split into sections. Updating from Settings.
 
 ## Next: wall kiosk (0.5)
 The screens are already sized for touch. Still to do:
