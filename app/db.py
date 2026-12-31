@@ -5,6 +5,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import units
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS locations (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
@@ -17,6 +19,8 @@ CREATE TABLE IF NOT EXISTS products (
   servings REAL, kcal REAL, protein REAL, carbs REAL, fat REAL,  -- macros are per serving
   gallons REAL,                                                  -- per unit
   rounds INTEGER, caliber TEXT NOT NULL DEFAULT '',              -- per unit
+  net_g REAL, serving_cups REAL,                                 -- for using part of a package
+  bulk INTEGER NOT NULL DEFAULT 0,                               -- ask how much at check-out
   shelf_days INTEGER, rotate_days INTEGER, min_qty REAL,
   notes TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'manual');
@@ -48,7 +52,7 @@ CREATE TABLE IF NOT EXISTS notified (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-SCHEMA_VERSION = 1  # bump with a migration in init() when the schema changes
+SCHEMA_VERSION = 2  # bump with a migration in init() when the schema changes
 
 DEFAULTS = {
     "household": [
@@ -98,9 +102,15 @@ def init():
     c = sqlite3.connect(path())
     os.chmod(path(), 0o600)  # holds the Gmail token once connected
     c.executescript(SCHEMA)
-    if c.execute("PRAGMA user_version").fetchone()[0] == 0:
+    version = c.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:
         c.execute("INSERT OR IGNORE INTO locations(name) VALUES ('Storage room')")
-        c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    if version == 1:  # 0.3: part-used packages
+        for col in ("net_g REAL", "serving_cups REAL", "bulk INTEGER NOT NULL DEFAULT 0"):
+            c.execute(f"ALTER TABLE products ADD COLUMN {col}")
+        c.executemany("UPDATE products SET net_g=? WHERE id=?", [
+            (units.weight_g(size), id_) for id_, size in c.execute("SELECT id, size FROM products WHERE category IN ('food','other')").fetchall()])
+    c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()
     c.close()
 

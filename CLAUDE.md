@@ -15,6 +15,7 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 |---|---|
 | `app/main.py` | Web API, request checks, printable labels |
 | `app/inventory.py` | Check in/out, undo, totals |
+| `app/units.py` | Cups, servings and weight as parts of a package |
 | `app/codes.py` | Barcode normalising; GS1 2D codes with expiration dates |
 | `app/lookup.py` | Open Food Facts and openFDA |
 | `app/alerts.py` | Gmail OAuth, ntfy, the warning digest |
@@ -29,6 +30,7 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 ## Rules that aren't obvious
 - **Stock lives in lots** (item + place + date). Every change is an `events` row; one scan shares a `txn`, which is what undo reverses. Change stock through `inventory.py` only.
 - **`due_on` means "expires", or "rotate by" when the product has `rotate_days`.** The same field drives both kinds of warning.
+- **Quantities are always in packages**, and can be fractions: a cup from a 5 lb bag is 0.08. Convert through `units.per_package`; never store cups or pounds as stock.
 - **Macros are per serving**; `servings` is per package. Unknown is NULL, never 0, so incomplete items can be flagged.
 - Barcodes are stored in one canonical form (`codes.normalise`): UPC-A where possible. UPC-E is expanded.
 - Never hold a database transaction open during a network call.

@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alerts, backups, codes, db, lookup, scheduler
+from app import alerts, backups, codes, db, lookup, scheduler, units
 from app.main import app
 
 BEANS = {"name": "Baked Beans", "brand": "Bush", "category": "food", "servings": 6, "kcal": 150,
@@ -398,3 +398,84 @@ def test_rotation_for_other_items(api, monkeypatch):
     alerts.run(date.today() + timedelta(days=60))
     assert sent[0].startswith("Rotate:\n- 5 x Gasoline")
     assert api.post(f"/api/lots/{r['product']['lots'][0]['id']}/rotate").status_code == 200
+
+
+# --- part-used packages ---
+
+RICE = {"name": "White rice", "category": "food", "size": "5 lb", "servings": 50, "serving_cups": 0.25, "kcal": 160}
+
+
+def test_use_a_cup_of_rice(api):
+    p = api.post("/api/products", json=RICE).json()
+    assert p["units"]["cups"] == 12.5 and p["units"]["lb"] == pytest.approx(5, abs=.001)
+    scan(api, p["codes"][0]["code"], qty=2)
+    r = api.post(f"/api/products/{p['id']}/use", json={"amount": 1, "unit": "cups"}).json()
+    assert r["used"] == "1 cup" and r["product"]["qty"] == pytest.approx(1.92)
+    assert api.get("/api/summary").json()["food"]["kcal"] == pytest.approx(2 * 8000 - 4 * 160)
+    api.post(f"/api/txns/{r['txn']}/undo")
+    assert api.get("/api/products").json()[0]["qty"] == 2
+    r = api.post(f"/api/products/{p['id']}/use", json={"amount": 6, "unit": "lb"}).json()  # more than one bag
+    assert r["product"]["qty"] == pytest.approx(.8, abs=.001)
+    r = api.post(f"/api/products/{p['id']}/use", json={"amount": 50, "unit": "servings"})
+    assert r.status_code == 409 and r.json()["detail"].startswith("Only 40") and "servings left" in r.json()["detail"]
+
+
+def test_using_it_up_a_bit_at_a_time_reaches_zero(api):
+    p = api.post("/api/products", json={**RICE, "servings": 7}).json()
+    scan(api, p["codes"][0]["code"])
+    for _ in range(7):
+        r = api.post(f"/api/products/{p['id']}/use", json={"amount": 1, "unit": "servings"})
+        assert r.status_code == 200
+    assert r.json()["product"]["qty"] == 0 and r.json()["product"]["lots"] == []
+
+
+def test_use_needs_the_facts(api):
+    p = api.post("/api/products", json={"name": "Flour", "category": "food"}).json()
+    scan(api, p["codes"][0]["code"])
+    assert api.post(f"/api/products/{p['id']}/use", json={"amount": 1, "unit": "cups"}).status_code == 409
+    assert api.post(f"/api/products/{p['id']}/use", json={"amount": 0, "unit": "each"}).status_code == 422
+    assert api.get("/api/products").json()[0]["qty"] == 1
+
+
+def test_scanning_out_a_bulk_item_asks_first(api):
+    p = api.post("/api/products", json={**RICE, "bulk": True}).json()
+    code = p["codes"][0]["code"]
+    assert api.post("/api/scan", json={"code": code, "mode": "out"}).status_code == 409
+    scan(api, code)
+    assert scan(api, code, mode="out")["status"] == "ask"
+    assert api.get("/api/products").json()[0]["qty"] == 1
+
+
+def test_opened_package_rounds_up_on_the_shopping_list(api):
+    p = api.post("/api/products", json={**RICE, "min_qty": 3}).json()
+    scan(api, p["codes"][0]["code"], qty=2)
+    api.post(f"/api/products/{p['id']}/use", json={"amount": 1, "unit": "cups"})
+    item = api.get("/api/shopping").json()["items"][0]
+    assert item["need"] == 2 and item["have"] == 1.92
+
+
+@pytest.mark.parametrize("text,want", [("5 lb", 2268), ("5LB bag", 2268), ("15 oz (425 g)", 425.2), ("794g", 794), ("1.5 kg", 1500),
+                                       ("12 fl oz", None), ("6 x 100 g", None), ("24 TABLET", None), ("", None), ("5 gal", None)])
+def test_weight(text, want):
+    assert units.weight_g(text) == (pytest.approx(want, abs=.1) if want else None)
+
+
+@pytest.mark.parametrize("text,want", [("0.5 cup (130 g)", .5), ("1/4 cup (45g)", .25), ("1 1/2 cups", 1.5), ("2 cups", 2), ("30 g", None), ("1/0 cup", None)])
+def test_cups(text, want):
+    assert units.cups(text) == want
+
+
+def test_upgrade_from_first_schema(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setenv("GRANARY_DB", str(tmp_path / "old.db"))
+    old = db.SCHEMA.replace("net_g REAL, serving_cups REAL,", "").replace("bulk INTEGER NOT NULL DEFAULT 0,", "")
+    c = sqlite3.connect(tmp_path / "old.db")
+    c.executescript(old + "PRAGMA user_version=1; INSERT INTO products(name,category,size) VALUES ('Rice','food','5 lb');")
+    assert "net_g" not in [r[1] for r in c.execute("PRAGMA table_info(products)")]
+    c.close()
+    db.init()
+    db.init()
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM products").fetchone()
+        assert row["net_g"] == 2268 and row["bulk"] == 0 and row["serving_cups"] is None
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 2

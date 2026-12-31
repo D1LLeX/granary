@@ -6,6 +6,9 @@ from datetime import date, timedelta
 from .db import get_settings
 
 
+TINY = 1e-6  # packages; far below any amount someone would measure
+
+
 class StockError(Exception):
     pass
 
@@ -47,13 +50,15 @@ def check_out(c, product, qty) -> dict:
     have = sum(l["qty"] for l in lots)
     if have <= 0:
         raise StockError("None in stock")
-    if have < qty - 1e-9:
-        raise StockError(f"Only {have:g} in stock")
+    if have < qty - TINY:
+        raise StockError(f"Only {have:.4g} in stock")
     txn, left, taken = uuid.uuid4().hex, qty, []
     for lot in lots:
-        if left <= 1e-9:
+        if left <= TINY:
             break
         n = min(left, lot["qty"])
+        if lot["qty"] - n < TINY:
+            n = lot["qty"]  # don't leave a crumb behind from rounding
         c.execute("UPDATE lots SET qty=qty-? WHERE id=?", (n, lot["id"]))
         _log(c, txn, "out", product["id"], lot["id"], -n)
         taken.append({"qty": n, "due_on": lot["due_on"], "location": lot["location"]})
@@ -155,6 +160,9 @@ def shopping(c) -> dict:
                   p.min_qty - COALESCE(SUM(l.qty),0) AS need
            FROM products p LEFT JOIN lots l ON l.product_id=p.id WHERE p.min_qty>0
            GROUP BY p.id HAVING need > 1e-9 ORDER BY p.category, p.name COLLATE NOCASE""")]
+
+    for i in items:  # an opened package still means buying a whole one
+        i["need"], i["have"] = math.ceil(i["need"] - TINY), round(i["have"], 2)
 
     def goal(kind, unit, have, daily, days, per_unit):
         short = days * daily - have

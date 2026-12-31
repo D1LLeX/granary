@@ -141,7 +141,7 @@ def compose(items: list[dict]) -> tuple[str, str]:
         when = ("today" if i["left"] == 0 else f"in {i['left']} day{'s' * (i['left'] != 1)}" if i["left"] > 0
                 else f"{-i['left']} day{'s' * (i['left'] != -1)} ago")
         name = f"{i['brand']} {i['name']}".strip()
-        return f"- {i['qty']:g} x {name}: {i['due_on']} ({when})" + (f", {i['location']}" if i["location"] else "")
+        return f"- {round(i['qty'], 2):g} x {name}: {i['due_on']} ({when})" + (f", {i['location']}" if i["location"] else "")
     use = [i for i in items if not i["rotate_days"]]
     rotate = [i for i in items if i["rotate_days"]]
     parts = []

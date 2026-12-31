@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import __version__, alerts, backups, codes, db, inventory, lookup, scheduler
+from . import __version__, alerts, backups, codes, db, inventory, lookup, scheduler, units
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # its request log would include barcodes
@@ -95,6 +95,9 @@ class ProductIn(BaseModel):
     carbs: Amount | None = None
     fat: Amount | None = None
     gallons: Amount | None = None
+    net_g: Amount | None = None
+    serving_cups: Amount | None = None
+    bulk: bool = False
     rounds: Annotated[int, Field(ge=0, le=10**7)] | None = None
     caliber: Text = ""
     shelf_days: Days | None = None
@@ -113,6 +116,11 @@ class ScanIn(BaseModel):
     qty: Qty = 1
     location_id: int | None = None
     due_on: date | None = None
+
+
+class UseIn(BaseModel):
+    amount: Qty
+    unit: Literal["each", "servings", "cups", "lb", "oz", "g", "gal", "rounds"]
 
 
 class CodeIn(BaseModel):
@@ -177,8 +185,15 @@ def get_or_404(c, table, id_):
     return row
 
 
+def product_values(p: ProductIn) -> dict:
+    data = p.model_dump()
+    if data["net_g"] is None and data["category"] in ("food", "other"):
+        data["net_g"] = units.weight_g(data["size"])
+    return data
+
+
 def add_product(c, data: dict) -> int:
-    data = {**ProductIn(**{k: v for k, v in data.items() if k in PRODUCT_COLS}).model_dump(),
+    data = {**product_values(ProductIn(**{k: v for k, v in data.items() if k in PRODUCT_COLS})),
             "source": data.get("source", "manual")}
     return c.execute(f"INSERT INTO products({','.join(data)}) VALUES ({','.join('?' * len(data))})",
                      list(data.values())).lastrowid
@@ -208,6 +223,7 @@ def product_view(c, id_) -> dict:
            LEFT JOIN locations loc ON loc.id=l.location_id
            WHERE product_id=? AND qty>0 ORDER BY due_on IS NULL, due_on""", (id_,))]
     p["qty"] = sum(l["qty"] for l in p["lots"])
+    p["units"] = units.per_package(p)
     return p
 
 
@@ -265,9 +281,29 @@ def scan(body: ScanIn):
         if body.mode == "in":
             due = body.due_on.isoformat() if body.due_on else parsed.due_on
             result = inventory.check_in(c, product, qty, body.location_id, due)
+        elif product["bulk"]:
+            view = product_view(c, product["id"])
+            if not view["qty"]:
+                raise inventory.StockError("None in stock")
+            return {"status": "ask", "product": view}
         else:
             result = inventory.check_out(c, product, qty)
         return {"status": body.mode, "code": parsed.code, **result, "product": product_view(c, product["id"])}
+
+
+@app.post("/api/products/{id_}/use")
+def use(id_: int, body: UseIn):
+    """Check out any amount: whole packages, or part of one."""
+    with db.connect() as c:
+        product = get_or_404(c, "products", id_)
+        per = units.per_package(product).get(body.unit)
+        if not per:
+            raise HTTPException(409, f"Granary doesn't know how many {units.NAMES[body.unit][1]} a package holds")
+        have = c.execute("SELECT COALESCE(SUM(qty),0) FROM lots WHERE product_id=?", (id_,)).fetchone()[0]
+        if 0 < have < body.amount / per - inventory.TINY:
+            raise inventory.StockError(f"Only {units.say(have * per, body.unit)} left")
+        result = inventory.check_out(c, product, body.amount / per)
+        return {"status": "out", "used": units.say(body.amount, body.unit), **result, "product": product_view(c, id_)}
 
 
 @app.post("/api/txns/{txn}/undo")
@@ -308,7 +344,7 @@ def read_product(id_: int):
 def update_product(id_: int, body: ProductIn):
     with db.connect() as c:
         get_or_404(c, "products", id_)
-        data = body.model_dump()
+        data = product_values(body)
         c.execute(f"UPDATE products SET {','.join(f'{k}=?' for k in data)} WHERE id=?", [*data.values(), id_])
         return product_view(c, id_)
 

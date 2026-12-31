@@ -7,11 +7,11 @@ import re
 
 import httpx
 
-from . import __version__
+from . import __version__, units
 
 HEADERS = {"User-Agent": f"Granary/{__version__} (self-hosted pantry inventory)"}
 OFF = "https://world.openfoodfacts.org/api/v2/product/{}.json"
-OFF_FIELDS = ("product_name,brands,quantity,serving_quantity,product_quantity,"
+OFF_FIELDS = ("product_name,brands,quantity,serving_size,serving_quantity,product_quantity,"
               "product_quantity_unit,categories_tags,nutriments")
 ML_PER_GALLON = 3785.41
 
@@ -47,6 +47,9 @@ def from_off(p: dict) -> dict | None:
         out[ours] = round(value, 2) if value is not None else None
     if size and serving:
         out["servings"] = round(size / serving, 2)
+        out["serving_cups"] = units.cups(p.get("serving_size") or "")
+    if size and (p.get("product_quantity_unit") or "g") == "g":
+        out["net_g"] = size
     if "en:waters" in (p.get("categories_tags") or []):
         out["category"] = "water"
         if size and p.get("product_quantity_unit") == "ml":

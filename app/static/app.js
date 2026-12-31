@@ -20,6 +20,16 @@ const num = (n, d = 0) => (n ?? 0).toLocaleString(undefined, { maximumFractionDi
 const showDate = (iso) => iso ? new Date(iso + "T00:00").toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "No date";
 const CATS = { food: "Food", water: "Water", medicine: "Medicine", ammo: "Ammunition", other: "Other" };
 
+// "2.92 (about 146 servings)" once a package has been opened.
+function stockText(p) {
+  const opened = Math.abs(p.qty - Math.round(p.qty)) > 0.004;
+  const unit = ["servings", "gal", "rounds", "lb"].find((u) => p.units?.[u]);
+  return num(p.qty, 2) + (opened && unit ? ` (about ${num(p.qty * p.units[unit], unit === "gal" || unit === "lb" ? 1 : 0)} ${UNITS[unit][0]})` : "");
+}
+// Label, then the quick amounts on the touch buttons.
+const UNITS = { cups: ["cups", [0.25, 0.5, 1]], servings: ["servings", [1, 2, 5]], lb: ["lb", [0.25, 0.5, 1]], oz: ["oz", [1, 4, 8]],
+  gal: ["gallons", [0.25, 0.5, 1]], rounds: ["rounds", [1, 10, 50]], each: ["whole packages", [1, 2, 5]] };
+
 let toastTimer;
 function toast(text) {
   $("#toast").textContent = text;
@@ -89,10 +99,10 @@ async function home() {
     h("div", { class: "panel" }, h("h2", {}, "Use or rotate soon"),
       s.due.length ? h("ul", { class: "list" }, s.due.map((d) => {
         const [cls, text] = dueText(d);
-        return row(d.product_id, `${num(d.qty, 1)} × ${d.name}`, [d.rotate ? "Rotate" : "Use", "by", showDate(d.due_on), d.location && `· ${d.location}`].filter(Boolean).join(" "), text, cls);
+        return row(d.product_id, `${num(d.qty, 2)} × ${d.name}`, [d.rotate ? "Rotate" : "Use", "by", showDate(d.due_on), d.location && `· ${d.location}`].filter(Boolean).join(" "), text, cls);
       })) : h("p", { class: "dim" }, "Nothing is coming due.")),
     s.low.length > 0 && h("div", { class: "panel" }, h("h2", {}, "Running low"), h("ul", { class: "list" },
-      s.low.map((p) => row(p.id, p.name, `Keep at least ${num(p.min_qty, 1)}`, `${num(p.qty, 1)} left`, "soon"))), h("a", { class: "btn", href: "#shopping" }, "Shopping list")),
+      s.low.map((p) => row(p.id, p.name, `Keep at least ${num(p.min_qty, 1)}`, `${num(p.qty, 2)} left`, "soon"))), h("a", { class: "btn", href: "#shopping" }, "Shopping list")),
     s.incomplete.length > 0 && h("div", { class: "panel" }, h("h2", {}, "Not counted in the totals"),
       h("p", { class: "dim" }, "These need calories, gallons or rounds filled in."), h("ul", { class: "list" },
         s.incomplete.map((p) => row(p.id, p.name, CATS[p.category], "Add details")))),
@@ -128,6 +138,7 @@ async function handleScan(code, extra) {
       if (!last?.txn) throw new Error("Nothing to undo");
       return await undoLast();
     }
+    if (r.status === "ask") { beep(true); last = null; if (location.hash !== "#scan") location.hash = "#scan"; else render(); return askAmount(r.product); }
     // Compare later scans with the raw code, which may differ from the stored form.
     last = { ...r, code, stored: r.code, dateChosen: same && last.dateChosen };
     beep(r.status !== "unknown");
@@ -173,7 +184,7 @@ function datePicker() {
 function resultCard() {
   if (!last) return h("div", { class: "panel result" }, h("h1", {}, mode === "in" ? "Scan items going in" : "Scan items coming out"),
     h("p", { class: "dim" }, "Use the barcode reader, or type a barcode below."));
-  const p = last.product, stock = p && h("p", { class: "dim" }, `${num(p.qty, 1)} now in storage`);
+  const p = last.product, stock = p && h("p", { class: "dim" }, `${stockText(p)} now in storage`);
   if (last.status === "err") return h("div", { class: "panel result err" }, h("h1", {}, last.message));
   if (last.status === "undone") return h("div", { class: "panel result" }, h("h1", {}, `Undone: ${p.name}`), stock);
   if (last.status === "unknown") {
@@ -184,8 +195,10 @@ function resultCard() {
   }
   const name = h("h1", {}, [p.brand, p.name].filter(Boolean).join(" "));
   if (last.status === "out") return h("div", { class: "panel result out" }, name,
-    last.taken.map((t) => h("p", {}, `Take ${num(t.qty, 1)} dated `, h("b", {}, showDate(t.due_on)), t.location ? ` from ${t.location}` : "")), stock,
-    h("div", { class: "row" }, btn("Undo", undoLast), btn("Take another", () => onScan(last.code))));
+    last.used && h("p", {}, `Used ${last.used}.`),
+    last.taken.map((t) => h("p", {}, last.used ? "Use the one " : `Take ${num(t.qty, 2)} `, t.due_on ? "dated " : "with ", h("b", {}, t.due_on ? showDate(t.due_on) : "no date"), t.location ? ` from ${t.location}` : "")), stock,
+    h("div", { class: "row" }, btn("Undo", undoLast), last.used ? btn("Use more", () => askAmount(last.product)) : btn("Take another", () => onScan(last.code)),
+      !last.used && btn("I only used part", async () => { const { product } = await api(`txns/${last.txn}/undo`, "POST"); last = null; await render(); await askAmount(product); })));
   const facts = [p.kcal != null && p.servings && `${num(p.kcal * p.servings)} kcal`, ...["protein", "carbs", "fat"].map((k) => p[k] != null && p.servings && `${num(p[k] * p.servings)} g ${k}`),
     p.gallons && `${num(p.gallons, 2)} gal`, p.rounds && `${num(p.rounds)} rounds`].filter(Boolean);
   return h("div", { class: "panel result in" }, name,
@@ -194,8 +207,73 @@ function resultCard() {
     h("h2", {}, p.rotate_days ? "Rotate by" : "Expires", " ", h("span", { class: "soon" }, showDate(last.due_on))), datePicker());
 }
 
+// Check out part of a package. Works by touch alone: the buttons add up.
+async function askAmount(p) {
+  p = await api("products/" + p.id);
+  const offer = { food: ["cups", "servings", "lb", "oz", "each"], water: ["gal", "each"], ammo: ["rounds", "each"], medicine: ["servings", "each"], other: ["lb", "oz", "gal", "each"] }[p.category]
+    .filter((u) => p.units[u] || p.category !== "other");
+  let unit = offer.find((u) => p.units[u]) ?? "each";
+  const amount = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", "aria-label": "Amount", oninput: () => preview() });
+  const units = h("div", { class: "row" }), quick = h("div", { class: "row" }), after = h("p", { class: "dim" }), missing = h("div", { class: "fields" });
+  let facts = {};
+  const preview = () => {
+    const per = p.units[unit], n = Number(amount.value);
+    const left = per && p.qty * per - n;
+    after.textContent = !per || !n ? "" : left < -0.005 ? `Only ${num(p.qty * per, 2)} ${UNITS[unit][0]} left.` : `Leaves ${num(Math.max(0, left), 2)} ${UNITS[unit][0]}${unit === "each" ? "" : `, or ${num(Math.max(0, left / per), 2)} packages`}.`;
+  };
+  const draw = () => {
+    units.replaceChildren(...offer.map((u) => btn(UNITS[u][0], () => { unit = u; amount.value = ""; draw(); }, "", { "aria-pressed": String(u === unit) })));
+    quick.replaceChildren(...UNITS[unit][1].map((n) => btn(`+ ${{ 0.25: "¼", 0.5: "½" }[n] ?? n}`, () => { amount.value = Math.round((Number(amount.value) + n) * 1000) / 1000; preview(); })), btn("Clear", () => { amount.value = ""; preview(); }));
+    facts = {};
+    const need = (key, label) => { facts[key] = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal" }); return field(label, facts[key]); };
+    missing.replaceChildren(...(p.units[unit] ? [] : [
+      ["cups", "servings"].includes(unit) && !p.servings && need("servings", p.category === "medicine" ? "Tablets or doses in a package" : "Servings in a package"),
+      unit === "cups" && !p.serving_cups && need("serving_cups", "Cups in one serving (¼ cup = 0.25)"),
+      ["lb", "oz"].includes(unit) && need("net_lb", "Package weight (lb)"),
+      unit === "rounds" && need("rounds", "Rounds in a box"), unit === "gal" && need("gallons", "Gallons in a container")].filter(Boolean)));
+    preview();
+  };
+  const use = async (n, u) => {
+    if (!(n > 0)) throw new Error("Enter how much you used");
+    if (Object.keys(facts).length && u !== "each") {  // learn it once, from the label
+      const add = {};
+      for (const k in facts) {
+        const v = Number(facts[k].value);
+        if (!(v > 0)) throw new Error("Fill in the missing detail from the label");
+        if (k === "net_lb") add.net_g = v * 453.59237; else add[k] = v;
+      }
+      p = await api("products/" + p.id, "PUT", { ...p, bulk: !!p.bulk, ...add });
+    }
+    last = { ...await api(`products/${p.id}/use`, "POST", { amount: n, unit: u }), code: null };
+    beep(true);
+    mode = "out";
+    dialog.close();
+    scrollTo(0, 0);  // the result and Undo are at the top
+    if (location.hash === "#scan") render(); else location.hash = "#scan";
+  };
+  const open = p.lots[0] ? p.lots[0].qty % 1 : 0;  // what's left of the package in use
+  draw();
+  show(h("h1", {}, "How much did you use?"), h("p", {}, [p.brand, p.name].filter(Boolean).join(" "), h("span", { class: "dim" }, ` · ${stockText(p)} in storage`)),
+    units, missing, h("div", { class: "amount" }, amount, quick), after,
+    h("div", { class: "row" }, btn("Check out", () => use(Number(amount.value), unit), "main"), open > 0.004 && open < 0.996 && btn("The open package is empty", () => use(open, "each")), btn("Cancel", close)));
+}
+
+let find = "";
+async function pickList() {
+  const all = (await api("products")).filter((p) => p.qty > 0), list = h("ul", { class: "list" });
+  const draw = () => {
+    const words = find.toLowerCase().split(/\s+/), shown = all.filter((p) => words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
+    list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => askAmount(p)) },
+      h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · "))), h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, p.next_due ? showDate(p.next_due) : "")))))
+      : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing is in storage.")]));
+  };
+  draw();
+  return h("div", { class: "panel" }, h("h2", {}, "Or choose from the list"), field("Search", h("input", { type: "search", value: find, oninput: (e) => { find = e.target.value; draw(); } })), list);
+}
+
 async function scan() {
   const places = await loadPlaces();
+  const chooser = mode === "out" && await pickList();
   const input = h("input", { placeholder: "Type a barcode", "aria-label": "Barcode", autocomplete: "off", onkeydown: (e) => { if (e.key === "Enter" && input.value.trim()) { e.preventDefault(); onScan(input.value.trim()); input.value = ""; } } });
   return [
     h("div", { class: "modes" }, [["in", "Check in"], ["out", "Check out"]].map(([m, t]) => h("button", { class: m, "aria-pressed": String(mode === m), onclick: () => setMode(m) }, t))),
@@ -203,7 +281,8 @@ async function scan() {
     h("div", { class: "panel fields" }, field("No reader handy?", input),
       mode === "in" && places.length > 0 && field("Putting items in", h("select", { onchange: (e) => { place = Number(e.target.value); localStorage.place = place; } },
         places.map((l) => h("option", { value: l.id, selected: l.id === place }, l.name)))),
-      btn("Add an item with no barcode", () => editItem({ category: "food" }, null))),
+      mode === "in" && btn("Add an item with no barcode", () => editItem({ category: "food" }, null))),
+    chooser,
   ];
 }
 
@@ -236,7 +315,7 @@ async function items() {
     const shown = all.filter((p) => (filter === "all" || p.category === filter) && words.every((w) => `${p.brand} ${p.name} ${p.caliber}`.toLowerCase().includes(w)));
     list.replaceChildren(...(shown.length ? shown.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(p.id)) },
       h("span", {}, p.name, h("small", {}, [p.brand, p.size || p.caliber].filter(Boolean).join(" · "))),
-      h("span", {}, h("b", {}, num(p.qty, 1)), h("small", {}, p.next_due ? showDate(p.next_due) : ""))))) : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing here yet. Scan something in to start.")]));
+      h("span", {}, h("b", {}, num(p.qty, 2)), h("small", {}, p.next_due ? showDate(p.next_due) : ""))))) : [h("li", { class: "dim" }, all.length ? "No matching items." : "Nothing here yet. Scan something in to start.")]));
   };
   draw();
   return [
@@ -268,23 +347,25 @@ async function openItem(id) {
   show(h("h1", {}, p.name), h("p", { class: "dim" }, [p.brand, p.size, CATS[p.category]].filter(Boolean).join(" · ")),
     p.kcal != null && h("p", {}, `Per serving: ${num(p.kcal)} kcal, ${num(p.protein, 1)} g protein, ${num(p.carbs, 1)} g carbs, ${num(p.fat, 1)} g fat. ${p.servings ? num(p.servings, 1) + " servings each." : ""}`),
     p.notes && h("p", {}, p.notes),
-    h("h2", {}, `In storage: ${num(p.qty, 1)}`), lots.length ? h("ul", { class: "list" }, lots) : h("p", { class: "dim" }, "None right now."),
+    h("h2", {}, `In storage: ${stockText(p)}`), lots.length ? h("ul", { class: "list" }, lots) : h("p", { class: "dim" }, "None right now."),
     h("p", { class: "dim" }, "Barcodes: " + p.codes.map((c) => c.code + (c.qty !== 1 ? ` (${num(c.qty, 1)} per scan)` : "")).join(", ")),
     h("div", { class: "row" }, btn("Done", close, "main"), btn("Edit details", () => editItem(p)), h("a", { class: "btn", href: "/labels/" + p.id }, "Print label"),
+      p.qty > 0 && btn("Use some", () => askAmount(p)),
       p.codes[0] && btn("Add stock", () => { dialog.close(); mode = "in"; onScan(p.codes.find((c) => c.qty === 1)?.code ?? p.codes[0].code); }),
       btn("Delete", async () => { if (confirm(`Delete ${p.name} and its history?`)) { await api("products/" + p.id, "DELETE"); last = null; close(); } }, "danger")));
 }
 
 const FIELDS = {
-  food: [["servings", "Servings per package"], ["kcal", "Calories per serving"], ["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["shelf_days", "Usual shelf life (days)"]],
+  food: [["servings", "Servings per package"], ["serving_cups", "Cups per serving (¼ = 0.25)"], ["net_lb", "Package weight (lb)"], ["kcal", "Calories per serving"], ["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["shelf_days", "Usual shelf life (days)"]],
   water: [["gallons", "Gallons per container"]],
-  medicine: [["shelf_days", "Usual shelf life (days)"]],
+  medicine: [["servings", "Tablets or doses per package"], ["shelf_days", "Usual shelf life (days)"]],
   ammo: [["caliber", "Caliber", "text"], ["rounds", "Rounds per box"]],
-  other: [["shelf_days", "Usual shelf life (days)"]],
+  other: [["net_lb", "Package weight (lb)"], ["gallons", "Gallons per container"], ["shelf_days", "Usual shelf life (days)"]],
 };
 function editItem(p, code, due_on) {
   // Keep typed values when the category changes.
-  const v = { ...p };
+  const v = { ...p, net_lb: p.net_g ? Math.round(p.net_g / 453.59237 * 1000) / 1000 : null };
+  const bulk = h("input", { type: "checkbox", checked: !!p.bulk });
   const inputs = {};
   const input = (k, label, type = "number", cls = "") => field(label, inputs[k] = h("input", { type, value: v[k] ?? "", ...(type === "number" && { min: 0, step: "any", inputmode: "decimal" }) }), cls);
   const draw = () => {
@@ -300,15 +381,16 @@ function editItem(p, code, due_on) {
       } }, Object.entries(CATS).map(([k, t]) => h("option", { value: k, selected: k === v.category }, t)))),
         input("name", "Name", "text", "wide"), input("brand", "Brand", "text"), input("size", "Package size", "text"),
         FIELDS[v.category].map((f) => input(...f)), input("rotate_days", "Rotate every (days)"), input("min_qty", "Warn when fewer than"), input("notes", "Notes", "text", "wide")),
+      h("label", { class: "check" }, bulk, "Bulk item: ask how much was used when it's scanned out"),
       v.category === "other" && h("p", { class: "dim" }, "For fuel, batteries, bleach and anything else. Fill in \"Rotate every\" to be reminded to swap or refresh it."),
       h("div", { class: "row" }, btn(p.id ? "Save" : "Save and check in 1", save, "main"), btn("Cancel", p.id ? () => openItem(p.id) : close)));
   };
   if (!p.id && v.category === "water") v.rotate_days = 180;
   const save = async () => {
     for (const k in inputs) v[k] = inputs[k].value;
-    const body = { category: v.category };
+    const body = { category: v.category, bulk: bulk.checked, net_g: Number(v.net_lb) ? Number(v.net_lb) * 453.59237 : null };
     for (const k of ["name", "brand", "size", "notes", "caliber"]) body[k] = v[k] ?? "";
-    for (const k of ["servings", "kcal", "protein", "carbs", "fat", "gallons", "rounds", "shelf_days", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
+    for (const k of ["servings", "serving_cups", "kcal", "protein", "carbs", "fat", "gallons", "rounds", "shelf_days", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
     if (!body.name.trim()) throw new Error("Give the item a name");
     if (p.id) { await api("products/" + p.id, "PUT", body); toast("Saved"); return openItem(p.id); }
     const made = await api("products", "POST", { ...body, code });
@@ -334,7 +416,7 @@ async function linkCode(code, due_on) {
 async function shopping() {
   const s = await api("shopping");
   const items = h("ul", { class: "list" }, s.items.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(p.id)) },
-    h("span", {}, p.name, h("small", {}, [p.brand, p.size, `have ${num(p.have, 1)} of ${num(p.min_qty, 1)}`].filter(Boolean).join(" · "))), h("span", { class: "soon" }, `Buy ${num(p.need, 1)}`)))));
+    h("span", {}, p.name, h("small", {}, [p.brand, p.size, `have ${num(p.have, 2)} of ${num(p.min_qty, 1)}`].filter(Boolean).join(" · "))), h("span", { class: "soon" }, `Buy ${num(p.need, 1)}`)))));
   return [
     s.goals.map((g) => h("div", { class: "panel" }, h("h2", {}, `${g.kind === "food" ? "Food" : "Water"} for ${num(g.goal_days)} days`),
       h("p", {}, "You need ", h("b", { class: "soon" }, `${num(Math.ceil(g.short))} more ${g.unit}`), `. You have ${num(g.have_days, 1)} days now.`),
@@ -401,7 +483,7 @@ async function settings() {
     h("div", { class: "panel" }, h("h2", {}, "Barcodes"), h("label", { class: "check" }, online, "Look up new barcodes online"), h("p", { class: "dim" }, "Sends only the barcode number, to Open Food Facts and the FDA."),
       h("p", { class: "row" }, h("a", { class: "btn", href: "/labels/cards" }, "Print check-in and check-out cards"))),
     h("div", { class: "panel" }, h("h2", {}, "Recent activity"), h("ul", { class: "list" }, log.map((e) => h("li", { class: "item" }, h("span", {}, e.name, h("small", {}, `${e.ts}${e.undone ? " · undone" : ""}`)),
-      h("span", {}, { in: "In", out: "Out", adjust: "Adjusted", rotate: "Rotated" }[e.action], e.delta ? ` ${num(Math.abs(e.delta), 1)}` : ""))))),
+      h("span", {}, { in: "In", out: "Out", adjust: "Adjusted", rotate: "Rotated" }[e.action], e.delta ? ` ${num(Math.abs(e.delta), 2)}` : ""))))),
     h("p", { class: "dim" }, "Granary " + s.version),
   ];
 }

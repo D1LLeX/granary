@@ -6,7 +6,10 @@ Inventory, barcode check-in and check-out, nutrition lookup, days of food and wa
 ## Done: 0.2
 Nightly backups with restore, rotation schedules for any item, storage goals and a shopping list.
 
-## Next: wall kiosk (0.3)
+## Done: 0.3
+Checking out part of a package, choosing from a list, and bulk items that ask how much was used.
+
+## Next: wall kiosk (0.4)
 The screens are already sized for touch. Still to do:
 - A script that sets up Raspberry Pi OS to start straight into Granary full screen.
 - On-screen keyboard, and dimming the screen when idle.

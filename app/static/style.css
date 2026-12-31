@@ -73,6 +73,8 @@ dialog { width: min(820px, 96vw); max-height: 94vh; border: 1px solid var(--line
 dialog::backdrop { background: rgb(0 0 0 / .65); }
 dialog > * + * { margin-top: 1rem; }
 .lot { display: grid; grid-template-columns: 5.5rem 1fr 1fr auto; gap: .6rem; align-items: end; padding: .7rem 0; }
+.amount { display: grid; grid-template-columns: minmax(8rem, 1fr) auto; gap: .8rem; align-items: center; }
+.amount input { font-size: 1.8rem; font-weight: 700; min-height: 3.6rem; }
 #toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--text); color: #1a1a14; padding: .8rem 1.3rem; border-radius: 8px; font-weight: 600; max-width: 92vw; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 5; }
 #toast.show { opacity: 1; }
 @media (max-width: 620px) {
@@ -85,6 +87,7 @@ dialog > * + * { margin-top: 1rem; }
   nav a.home img { max-width: none; }
   .months { grid-template-columns: repeat(4, 1fr); }
   .lot { grid-template-columns: 5rem 1fr; }
+  .amount { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
 @media print {

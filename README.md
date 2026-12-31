@@ -31,6 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | su
 - **Fills in calories and macros** from [Open Food Facts](https://world.openfoodfacts.org), and medicine names from [openFDA](https://open.fda.gov). Each product is looked up once, then works offline.
 - **Days of food and water** for your household. The defaults are 2,000 calories for adults, 1,000 for young children, and 1 gallon of water each per day. You can change them all.
 - **Expiration and rotation warnings** for food, medicine, water, fuel, batteries and anything else that goes stale, by [Gmail](docs/gmail.md) or [ntfy](https://ntfy.sh) phone notification.
+- **Use part of a package.** Take a cup of rice out of a 5 lb bag, by cups, servings, weight, gallons or rounds. Pick items from a list if there's no barcode handy.
 - **Shopping list.** Set minimums for items and goals such as 90 days of food, and see what's still needed. Print it or send it to yourself.
 - **Nightly backups** you can restore from the screen.
 - **Uses the oldest first.** Checking out tells you which date to take, and from where.
