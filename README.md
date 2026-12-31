@@ -30,7 +30,9 @@ curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | su
 - **Check in and out by barcode.** Any USB barcode reader that acts as a keyboard works, which is most of them. There's nothing to set up.
 - **Fills in calories and macros** from [Open Food Facts](https://world.openfoodfacts.org), and medicine names from [openFDA](https://open.fda.gov). Each product is looked up once, then works offline.
 - **Days of food and water** for your household. The defaults are 2,000 calories for adults, 1,000 for young children, and 1 gallon of water each per day. You can change them all.
-- **Expiration and water rotation warnings** by [Gmail](docs/gmail.md) or [ntfy](https://ntfy.sh) phone notification.
+- **Expiration and rotation warnings** for food, medicine, water, fuel, batteries and anything else that goes stale, by [Gmail](docs/gmail.md) or [ntfy](https://ntfy.sh) phone notification.
+- **Shopping list.** Set minimums for items and goals such as 90 days of food, and see what's still needed. Print it or send it to yourself.
+- **Nightly backups** you can restore from the screen.
 - **Uses the oldest first.** Checking out tells you which date to take, and from where.
 - **Prints barcode and QR labels** for things without one, such as buckets of rice or water jugs.
 - **Cases:** one barcode can count as 12 cans.
@@ -46,25 +48,22 @@ curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | su
 
 ## Look after your data
 
-Back up (this file also contains your Gmail and ntfy sign-ins if you've set them up, so keep it private):
+Granary backs itself up every night, or at the next start if it was off. It keeps 14 days, plus one a month for a year. To go back to one, open **Settings**, choose it under **Backups**, and press **Restore**. Your current inventory is saved first.
+
+Backups go in `/opt/granary/backups`. That's the same drive as Granary, so **keep a copy somewhere else too**. Two ways:
+
+- **Save to another drive.** Run the install command with `sudo GRANARY_BACKUP_DIR=/mnt/backup/granary bash`. User ID 10001 must be able to write there. For a network share, make sure it's mounted before Granary starts.
+- **Fetch copies from another machine** on a schedule. Add `-u x:yourpassword` if you set a password:
+  ```bash
+  curl -fsS -o "granary-$(date +%F).db" http://granary-address:8420/api/backup
+  ```
+
+Backups leave out your Gmail and ntfy sign-ins, so on a new machine you connect those again. To move Granary, install it on the new machine, put a backup file in its backup folder, and restore it from Settings.
+
+Remove Granary. **This deletes your inventory and its local backups:**
 
 ```bash
-sudo docker cp granary:/data/granary.db ./granary-backup.db
-```
-
-Restore:
-
-```bash
-sudo docker stop granary
-sudo docker cp ./granary-backup.db granary:/data/granary.db
-sudo docker run --rm -v granary_data:/data -u 0 --entrypoint chown ghcr.io/d1llex/granary:latest granary:granary /data/granary.db
-sudo docker start granary
-```
-
-Remove Granary. **The `-v` deletes your inventory**; leave it off to keep the data:
-
-```bash
-cd /opt/granary && sudo docker compose down -v && sudo rm -r /opt/granary
+cd /opt/granary && sudo docker compose down -v && cd / && sudo rm -r /opt/granary
 ```
 
 ## More

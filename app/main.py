@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import threading
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
@@ -20,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import __version__, alerts, codes, db, inventory, lookup
+from . import __version__, alerts, backups, codes, db, inventory, lookup, scheduler
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # its request log would include barcodes
@@ -31,7 +32,7 @@ STATIC = Path(__file__).parent / "static"
 async def lifespan(_):
     db.init()
     stop = threading.Event()
-    threading.Thread(target=alerts.scheduler, args=(stop,), daemon=True).start()
+    threading.Thread(target=scheduler.loop, args=(stop,), daemon=True).start()
     yield
     stop.set()
 
@@ -68,6 +69,11 @@ async def stock_error(_, e):
 @app.exception_handler(alerts.AlertError)
 async def alert_error(_, e):
     return JSONResponse({"detail": str(e)}, 502)
+
+
+@app.exception_handler(backups.BackupError)
+async def backup_error(_, e):
+    return JSONResponse({"detail": str(e)}, 409)
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -137,6 +143,8 @@ class Group(BaseModel):
 class SettingsIn(BaseModel):
     household: Annotated[list[Group], Field(max_length=20)] | None = None
     water_gal_per_person: Annotated[float, Field(ge=0, le=100)] | None = None
+    goal_food_days: Annotated[int, Field(ge=0, le=36500)] | None = None
+    goal_water_days: Annotated[int, Field(ge=0, le=36500)] | None = None
     alert_days: Annotated[list[Annotated[int, Field(ge=0, le=3650)]], Field(min_length=1, max_length=10)] | None = None
     alert_time: Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] | None = None
     online_lookup: bool | None = None
@@ -144,6 +152,10 @@ class SettingsIn(BaseModel):
     ntfy_topic: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[-_A-Za-z0-9]{0,64}$")] | None = None
     ntfy_token: Text | None = None
     gmail_to: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^([^\s@,]+@[^\s@,]+)?$")] | None = None
+
+
+class RestoreIn(BaseModel):
+    name: Annotated[str, StringConstraints(max_length=200)]
 
 
 class GmailStart(BaseModel):
@@ -211,7 +223,10 @@ def summary():
     with db.connect() as c:
         out = inventory.summary(c)
         s = db.get_settings(c)
-    out["alert_errors"] = [s[f"{ch}_error"] for ch in alerts.channels(s) if s.get(f"{ch}_error")]
+    out["problems"] = [f"Alerts aren't being sent. {s[f'{ch}_error']}"
+                       for ch in alerts.channels(s) if s.get(f"{ch}_error")]
+    if s.get("backup_error"):
+        out["problems"].append(f"Backups aren't working. {s['backup_error']}")
     return out
 
 
@@ -421,6 +436,54 @@ def test_alert(channel: Literal["gmail", "ntfy"]):
         raise HTTPException(409, "Finish setting this up first")
     alerts.SENDERS[channel](s, "Granary test", "Alerts are working. Expiration and rotation warnings will arrive here.")
     return {"ok": True}
+
+
+@app.get("/api/shopping")
+def shopping():
+    with db.connect() as c:
+        return inventory.shopping(c)
+
+
+@app.post("/api/shopping/send")
+def send_shopping():
+    with db.connect() as c:
+        s, text = db.get_settings(c), inventory.shopping_text(inventory.shopping(c))
+    if not alerts.channels(s):
+        raise HTTPException(409, "Set up Gmail or ntfy in Settings first")
+    if not text:
+        raise HTTPException(409, "There's nothing to buy")
+    for ch in alerts.channels(s):
+        alerts.SENDERS[ch](s, "Granary: shopping list", text)
+    return {"ok": True}
+
+
+@app.get("/api/backups")
+def list_backups():
+    with db.connect() as c:
+        s = db.get_settings(c)
+    return {"files": backups.listing(), "last": s.get("last_backup"), "error": s.get("backup_error", "")}
+
+
+@app.post("/api/backups")
+def back_up_now():
+    backups.run()
+    return list_backups()
+
+
+@app.post("/api/backups/restore")
+def restore_backup(body: RestoreIn):
+    backups.restore(body.name)
+    return {"ok": True}
+
+
+@app.get("/api/backup")
+def download_backup():
+    """A fresh backup as a download, so another machine can fetch copies on a schedule."""
+    with tempfile.TemporaryDirectory() as tmp:
+        backups.snapshot(Path(tmp) / "g.db")
+        data = (Path(tmp) / "g.db").read_bytes()
+    return Response(data, media_type="application/vnd.sqlite3",
+                    headers={"Content-Disposition": f'attachment; filename="granary-{date.today()}.db"'})
 
 
 @app.get("/api/export.csv")

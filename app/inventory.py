@@ -1,4 +1,5 @@
 """Stock movements and the supply totals."""
+import math
 import uuid
 from datetime import date, timedelta
 
@@ -132,6 +133,7 @@ def summary(c) -> dict:
     people = sum(g["count"] for g in s["household"])
     daily = sum(g["count"] * g["kcal"] for g in s["household"])
     food["daily_kcal"] = daily
+    food["goal_days"], water["goal_days"] = s["goal_food_days"], s["goal_water_days"]
     food["days"] = food["kcal"] / daily if daily else None
     water["daily_gallons"] = people * s["water_gal_per_person"]
     water["days"] = water["gallons"] / water["daily_gallons"] if water["daily_gallons"] else None
@@ -142,3 +144,37 @@ def summary(c) -> dict:
     return {"food": food, "water": water, "ammo": ammo, "counts": counts, "people": people,
             "due": sorted(due, key=lambda d: d["due_on"]), "low": low,
             "incomplete": sorted(incomplete.values(), key=lambda p: p["name"])}
+
+
+def shopping(c) -> dict:
+    """What to buy: items below their minimum, and what the food and water goals still need."""
+    totals = summary(c)
+    food, water = totals["food"], totals["water"]
+    items = [dict(r) for r in c.execute(
+        """SELECT p.id, p.name, p.brand, p.size, p.category, p.min_qty, COALESCE(SUM(l.qty),0) AS have,
+                  p.min_qty - COALESCE(SUM(l.qty),0) AS need
+           FROM products p LEFT JOIN lots l ON l.product_id=p.id WHERE p.min_qty>0
+           GROUP BY p.id HAVING need > 1e-9 ORDER BY p.category, p.name COLLATE NOCASE""")]
+
+    def goal(kind, unit, have, daily, days, per_unit):
+        short = days * daily - have
+        if short <= 1e-6:
+            return None
+        # Put the gap in terms of things this household already keeps.
+        examples = [{"id": r["id"], "name": r["name"], "count": math.ceil(short / r["each"])} for r in c.execute(
+            f"""SELECT p.id, p.name, {per_unit} AS each FROM products p JOIN lots l ON l.product_id=p.id
+                WHERE {per_unit} > 0 AND l.qty > 0 GROUP BY p.id ORDER BY SUM(l.qty) * {per_unit} DESC LIMIT 3""")]
+        return {"kind": kind, "unit": unit, "goal_days": days, "have_days": have / daily, "short": short,
+                "examples": examples}
+    goals = [goal("food", "calories", food["kcal"], food["daily_kcal"], food["goal_days"], "p.kcal * p.servings"),
+             goal("water", "gallons", water["gallons"], water["daily_gallons"], water["goal_days"], "p.gallons")]
+    return {"items": items, "goals": [g for g in goals if g], "has_goals": bool(food["goal_days"] or water["goal_days"])}
+
+
+def shopping_text(shop: dict) -> str:
+    lines = [f"- {i['need']:g} x {(i['brand'] + ' ' + i['name']).strip()}" + (f" ({i['size']})" if i["size"] else "")
+             + f", have {i['have']:g} of {i['min_qty']:g}" for i in shop["items"]]
+    for g in shop["goals"]:
+        lines.append(f"- {g['kind'].title()}: {g['short']:,.0f} more {g['unit']} to reach {g['goal_days']} days"
+                     + ((". Any one of: " if len(g["examples"]) > 1 else ". That's about ") + ", ".join(f"{e['count']:,} x {e['name']}" for e in g["examples"]) if g["examples"] else ""))
+    return "\n".join(lines)

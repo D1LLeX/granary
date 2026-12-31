@@ -2,7 +2,7 @@
 # Granary installer. Installs Docker if it's missing, then starts Granary.
 #   curl -fsSL https://raw.githubusercontent.com/D1LLeX/granary/main/install.sh | sudo bash
 # Run it again at any time to update. Your inventory and settings are kept.
-# Options, given after "sudo": GRANARY_PORT=8420  GRANARY_PASSWORD=...
+# Options, given after "sudo": GRANARY_PORT=8420  GRANARY_PASSWORD=...  GRANARY_BACKUP_DIR=/path
 set -euo pipefail
 
 REPO="D1LLeX/granary"
@@ -78,7 +78,15 @@ configure() {
     set_env GRANARY_PORT "$GRANARY_PORT"
   fi
   if [ -n "${GRANARY_PASSWORD:-}" ]; then set_env GRANARY_PASSWORD "$GRANARY_PASSWORD"; fi
+  if [ -n "${GRANARY_BACKUP_DIR:-}" ]; then
+    [[ "$GRANARY_BACKUP_DIR" = /* ]] || die "GRANARY_BACKUP_DIR must be a full path, starting with /."
+    set_env GRANARY_BACKUP_DIR "$GRANARY_BACKUP_DIR"
+  fi
   set_env GRANARY_IMAGE "$IMAGE"
+  BACKUPS="$(sed -n "s/^GRANARY_BACKUP_DIR='\(.*\)'$/\1/p" "$DIR/.env")"
+  BACKUPS="${BACKUPS:-$DIR/backups}"
+  # 10001 is the unprivileged user Granary runs as. An existing folder's owner is left alone.
+  [ -d "$BACKUPS" ] || install -d -o 10001 -g 10001 -m 700 "$BACKUPS"
   PORT="$(sed -n "s/^GRANARY_PORT='\(.*\)'$/\1/p" "$DIR/.env")"
   if [ -z "$(docker ps -q -f name='^granary$')" ] && port_busy "$PORT"; then
     die "Port $PORT is in use by something else. Pick another, for example:
@@ -98,6 +106,8 @@ start() {
   say "Starting Granary"
   docker compose --project-directory "$DIR" up -d --wait --wait-timeout 120 \
     || die "Granary didn't start. See: sudo docker logs granary"
+  docker exec granary sh -c 'touch /backups/.test && rm /backups/.test' 2>/dev/null \
+    || say "Warning: Granary can't write backups to $BACKUPS. Let user ID 10001 write there."
 }
 
 main() {

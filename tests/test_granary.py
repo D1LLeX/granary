@@ -5,18 +5,20 @@ from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import alerts, codes, db, lookup
+from app import alerts, backups, codes, db, lookup, scheduler
 from app.main import app
 
 BEANS = {"name": "Baked Beans", "brand": "Bush", "category": "food", "servings": 6, "kcal": 150,
          "protein": 7, "carbs": 30, "fat": 1, "source": "test"}
+
+LOOP = scheduler.loop  # the fixture below switches it off
 
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("GRANARY_DB", str(tmp_path / "g.db"))
     monkeypatch.setattr(lookup, "lookup", lambda code: dict(BEANS) if code == "039400016144" else None)
-    monkeypatch.setattr(alerts, "scheduler", lambda stop: None)
+    monkeypatch.setattr(scheduler, "loop", lambda stop: None)
     with TestClient(app, headers={"X-Granary": "1"}) as c:
         yield c
 
@@ -224,7 +226,7 @@ def test_digest_once_per_threshold_and_retry(api, monkeypatch):
     api.put("/api/settings", json={"ntfy_topic": "t"})
     scan(api, due_on=day(29))
     assert alerts.run() == {"ntfy": "down"}
-    assert api.get("/api/summary").json()["alert_errors"] == ["down"]
+    assert api.get("/api/summary").json()["problems"] == ["Alerts aren't being sent. down"]
     fail[0] = False
     alerts.run()
     alerts.run()
@@ -273,3 +275,126 @@ def test_brand_files_are_served(api):
     for p in paths:
         assert api.get("/" + p).status_code == 200, p
     assert "fonts.g" not in page + css  # must work offline
+
+
+# --- backups ---
+
+def test_backup_and_restore(api, tmp_path):
+    with db.connect() as c:
+        db.put_settings(c, {"gmail_refresh_token": "SECRET1", "ntfy_token": "SECRET2"})
+    scan(api, qty=4)
+    name = api.post("/api/backups").json()["files"][0]["name"]
+    raw = (backups.folder() / name).read_bytes()
+    assert b"SECRET" not in raw and b"SECRET" not in api.get("/api/backup").content
+    scan(api, qty=1, mode="out")
+    assert api.post("/api/backups/restore", json={"name": name}).status_code == 200
+    assert api.get("/api/products").json()[0]["qty"] == 4
+    with db.connect() as c:
+        s = db.get_settings(c)
+    assert s["gmail_refresh_token"] == "SECRET1" and s["ntfy_token"] == "SECRET2" and s["last_backup"]
+    safety = next(f["name"] for f in api.get("/api/backups").json()["files"] if "before-restore" in f["name"])
+    api.post("/api/backups/restore", json={"name": safety})
+    assert api.get("/api/products").json()[0]["qty"] == 3
+
+
+def test_restore_refuses_bad_files(api):
+    scan(api)
+    backups.folder().mkdir()
+    (backups.folder() / "junk.db").write_bytes(b"not a database" * 100)
+    (backups.folder() / "empty.db").write_bytes(b"")
+    newer = backups.folder() / "newer.db"
+    backups.snapshot(newer)
+    import sqlite3
+    c = sqlite3.connect(newer)
+    c.execute("PRAGMA user_version=99")
+    c.close()
+    for name in ("junk.db", "empty.db", "newer.db", "../g.db", "missing.db"):
+        assert api.post("/api/backups/restore", json={"name": name}).status_code == 409, name
+    assert api.get("/api/products").json()[0]["qty"] == 1
+
+
+def test_backup_failure_is_shown(api, monkeypatch, tmp_path):
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("GRANARY_BACKUPS", str(tmp_path / "file"))
+    assert api.post("/api/backups").status_code == 409
+    assert "Backups aren't working" in api.get("/api/summary").json()["problems"][0]
+
+
+def test_prune(api):
+    backups.folder().mkdir()
+    start = date(2026, 12, 30)
+    for n in range(500):
+        (backups.folder() / f"granary-{start - timedelta(days=n)}.db").touch()
+    (backups.folder() / "my-own-copy.db").touch()
+    backups.prune()
+    names = sorted(p.name for p in backups.folder().iterdir())
+    assert "my-own-copy.db" in names and "granary-2026-12-17.db" in names and "granary-2026-12-16.db" not in names
+    assert "granary-2026-11-30.db" in names and len(names) == 1 + 14 + 11
+
+
+def test_scheduler_runs_each_job_once_and_retries(api, monkeypatch):
+    calls, clock, results = [], [0], {"backup": [False, True], "alerts": [True]}
+
+    class Stop:  # each turn of the loop is 1,000 seconds later
+        turns = 12
+
+        def wait(self, _):
+            self.turns -= 1
+            clock[0] += 1000
+            return self.turns < 0
+
+    def job(name):
+        def run():
+            calls.append((name, clock[0]))
+            return results[name].pop(0)
+        return run
+    monkeypatch.setattr(scheduler, "_backup_ok", job("backup"))
+    monkeypatch.setattr(scheduler, "_alerts_ok", job("alerts"))
+    monkeypatch.setattr(scheduler.time, "monotonic", lambda: clock[0])
+
+    class Noon(scheduler.datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 12, 30, 12, 0)
+    monkeypatch.setattr(scheduler, "datetime", Noon)
+    LOOP(Stop())
+    assert calls == [("backup", 1000), ("alerts", 1000), ("backup", 5000)]
+
+
+# --- shopping and rotation ---
+
+def test_shopping(api, monkeypatch):
+    r = scan(api, qty=2)  # 1,800 kcal
+    p = api.get(f"/api/products/{r['product']['id']}").json()
+    api.put(f"/api/products/{p['id']}", json={**p, "min_qty": 5})
+    api.put("/api/settings", json={"goal_food_days": 90, "goal_water_days": 14})
+    s = api.get("/api/shopping").json()
+    assert s["items"][0]["need"] == 3
+    food, water = s["goals"]
+    assert food["short"] == 178200 and food["examples"] == [{"id": p["id"], "name": "Baked Beans", "count": 198}]
+    assert water["short"] == 14 and water["examples"] == []
+    assert api.post("/api/shopping/send").status_code == 409
+    sent = []
+    monkeypatch.setitem(alerts.SENDERS, "ntfy", lambda s, title, text: sent.append(text))
+    api.put("/api/settings", json={"ntfy_topic": "t"})
+    assert api.post("/api/shopping/send").status_code == 200
+    assert "3 x Bush Baked Beans, have 2 of 5" in sent[0] and "178,200 more calories to reach 90 days" in sent[0]
+
+
+def test_shopping_goal_met_or_unset(api):
+    assert api.get("/api/shopping").json() == {"items": [], "goals": [], "has_goals": False}
+    scan(api, qty=100)
+    api.put("/api/settings", json={"goal_food_days": 10})
+    assert api.get("/api/shopping").json()["goals"] == []
+
+
+def test_rotation_for_other_items(api, monkeypatch):
+    p = api.post("/api/products", json={"name": "Gasoline", "category": "other", "rotate_days": 90}).json()
+    r = scan(api, p["codes"][0]["code"], qty=5)
+    assert r["due_on"] == day(90)
+    sent = []
+    monkeypatch.setitem(alerts.SENDERS, "ntfy", lambda s, title, text: sent.append(text))
+    api.put("/api/settings", json={"ntfy_topic": "t"})
+    alerts.run(date.today() + timedelta(days=60))
+    assert sent[0].startswith("Rotate:\n- 5 x Gasoline")
+    assert api.post(f"/api/lots/{r['product']['lots'][0]['id']}/rotate").status_code == 200

@@ -4,9 +4,7 @@ import hashlib
 import logging
 import os
 import secrets
-import threading
-import time
-from datetime import date, datetime
+from datetime import date
 from email.message import EmailMessage
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -179,20 +177,3 @@ def run(today: date | None = None) -> dict:
         results[ch] = error or f"sent {len(items)}"
     return results
 
-
-def scheduler(stop: threading.Event):
-    """Once a day at the alert time; hourly retries if a channel failed."""
-    done_on, retry_at = None, 0.0
-    while not stop.wait(20):
-        try:
-            now = datetime.now()
-            with db.connect() as c:
-                at = db.get_settings(c)["alert_time"]
-            if done_on != now.date() and now.strftime("%H:%M") >= at and time.monotonic() >= retry_at:
-                if any(not r.startswith("sent") for r in run().values()):
-                    retry_at = time.monotonic() + 3600
-                else:
-                    done_on = now.date()
-        except Exception:
-            log.exception("Alert check failed")
-            retry_at = time.monotonic() + 3600

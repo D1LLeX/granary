@@ -9,9 +9,11 @@ services:
     environment:
       TZ: ${TZ:-UTC}
       GRANARY_PORT: ${GRANARY_PORT:-8420}
+      GRANARY_BACKUPS: /backups
       GRANARY_PASSWORD: ${GRANARY_PASSWORD:-}
     volumes:
       - data:/data
+      - ${GRANARY_BACKUP_DIR:-/opt/granary/backups}:/backups
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

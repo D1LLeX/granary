@@ -68,16 +68,18 @@ function dueText(d) {
 }
 async function home() {
   const s = await api("summary");
-  const big = (label, days, detail) => h("div", { class: "panel" }, h("h2", {}, label),
-    h("strong", {}, days == null ? "–" : num(days, days < 10 ? 1 : 0)), h("span", {}, "days"), h("p", { class: "dim" }, detail));
+  const goal = (x) => x.goal_days > 0 && x.days != null && h("p", { class: x.days >= x.goal_days ? "" : "soon" },
+    x.days >= x.goal_days ? `Goal of ${num(x.goal_days)} days met` : `${num(Math.floor(100 * x.days / x.goal_days))}% of your ${num(x.goal_days)}-day goal`);
+  const big = (label, days, detail, x) => h("div", { class: "panel" }, h("h2", {}, label),
+    h("strong", {}, days == null ? "–" : num(days, days < 10 ? 1 : 0)), h("span", {}, "days"), h("p", { class: "dim" }, detail), goal(x));
   const row = (id, name, small, right, cls) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(id)) },
     h("span", {}, name, h("small", {}, small)), h("span", { class: cls }, right)));
   const f = s.food;
   return [
-    s.alert_errors.map((e) => h("p", { class: "panel bad" }, "Alerts aren't being sent. " + e)),
+    s.problems.map((e) => h("p", { class: "panel bad" }, e)),
     h("div", { class: "days" },
-      big("Food", f.days, f.daily_kcal ? `${num(f.kcal)} kcal at ${num(f.daily_kcal)} a day for ${s.people} ${s.people === 1 ? "person" : "people"}` : "Set your household in Settings"),
-      big("Water", s.water.days, s.water.daily_gallons ? `${num(s.water.gallons, 1)} gal at ${num(s.water.daily_gallons, 1)} gal a day` : "Set your household in Settings")),
+      big("Food", f.days, f.daily_kcal ? `${num(f.kcal)} kcal at ${num(f.daily_kcal)} a day for ${s.people} ${s.people === 1 ? "person" : "people"}` : "Set your household in Settings", f),
+      big("Water", s.water.days, s.water.daily_gallons ? `${num(s.water.gallons, 1)} gal at ${num(s.water.daily_gallons, 1)} gal a day` : "Set your household in Settings", s.water)),
     h("div", { class: "panel" }, h("h2", {}, "In storage"), h("div", { class: "stats" },
       ["protein", "carbs", "fat"].map((k) => h("div", {}, h("b", {}, num(f[k]) + " g"), k[0].toUpperCase() + k.slice(1),
         f.days >= 1 && h("small", { class: "dim" }, ` (${num(f[k] / f.days)} g a day)`))),
@@ -90,7 +92,7 @@ async function home() {
         return row(d.product_id, `${num(d.qty, 1)} × ${d.name}`, [d.rotate ? "Rotate" : "Use", "by", showDate(d.due_on), d.location && `· ${d.location}`].filter(Boolean).join(" "), text, cls);
       })) : h("p", { class: "dim" }, "Nothing is coming due.")),
     s.low.length > 0 && h("div", { class: "panel" }, h("h2", {}, "Running low"), h("ul", { class: "list" },
-      s.low.map((p) => row(p.id, p.name, `Keep at least ${num(p.min_qty, 1)}`, `${num(p.qty, 1)} left`, "soon")))),
+      s.low.map((p) => row(p.id, p.name, `Keep at least ${num(p.min_qty, 1)}`, `${num(p.qty, 1)} left`, "soon"))), h("a", { class: "btn", href: "#shopping" }, "Shopping list")),
     s.incomplete.length > 0 && h("div", { class: "panel" }, h("h2", {}, "Not counted in the totals"),
       h("p", { class: "dim" }, "These need calories, gallons or rounds filled in."), h("ul", { class: "list" },
         s.incomplete.map((p) => row(p.id, p.name, CATS[p.category], "Add details")))),
@@ -275,30 +277,38 @@ async function openItem(id) {
 
 const FIELDS = {
   food: [["servings", "Servings per package"], ["kcal", "Calories per serving"], ["protein", "Protein per serving (g)"], ["carbs", "Carbs per serving (g)"], ["fat", "Fat per serving (g)"], ["shelf_days", "Usual shelf life (days)"]],
-  water: [["gallons", "Gallons per container"], ["rotate_days", "Rotate every (days)"]],
+  water: [["gallons", "Gallons per container"]],
   medicine: [["shelf_days", "Usual shelf life (days)"]],
   ammo: [["caliber", "Caliber", "text"], ["rounds", "Rounds per box"]],
   other: [["shelf_days", "Usual shelf life (days)"]],
 };
 function editItem(p, code, due_on) {
   // Keep typed values when the category changes.
-  const v = { rotate_days: p.id ? null : 180, ...p };
+  const v = { ...p };
   const inputs = {};
   const input = (k, label, type = "number", cls = "") => field(label, inputs[k] = h("input", { type, value: v[k] ?? "", ...(type === "number" && { min: 0, step: "any", inputmode: "decimal" }) }), cls);
   const draw = () => {
     for (const k in inputs) { v[k] = inputs[k].value; delete inputs[k]; }
     show(h("h1", {}, p.id ? "Edit item" : "New item"), code && h("p", { class: "dim" }, "Barcode " + code), !p.id && !code && h("p", { class: "dim" }, "Granary will make a barcode and QR label for it."),
-      h("div", { class: "fields" }, field("Type", h("select", { onchange: (e) => { v.category = e.target.value; draw(); } }, Object.entries(CATS).map(([k, t]) => h("option", { value: k, selected: k === v.category }, t)))),
+      h("div", { class: "fields" }, field("Type", h("select", { onchange: (e) => {
+        // Suggest twice a year for stored water, and take the suggestion back if it isn't water.
+        const was = v.category, r = inputs.rotate_days;
+        v.category = e.target.value;
+        if (!p.id && v.category === "water" && !r.value) r.value = 180;
+        else if (!p.id && was === "water" && r.value === "180") r.value = "";
+        draw();
+      } }, Object.entries(CATS).map(([k, t]) => h("option", { value: k, selected: k === v.category }, t)))),
         input("name", "Name", "text", "wide"), input("brand", "Brand", "text"), input("size", "Package size", "text"),
-        FIELDS[v.category].map((f) => input(...f)), input("min_qty", "Warn when fewer than"), input("notes", "Notes", "text", "wide")),
+        FIELDS[v.category].map((f) => input(...f)), input("rotate_days", "Rotate every (days)"), input("min_qty", "Warn when fewer than"), input("notes", "Notes", "text", "wide")),
+      v.category === "other" && h("p", { class: "dim" }, "For fuel, batteries, bleach and anything else. Fill in \"Rotate every\" to be reminded to swap or refresh it."),
       h("div", { class: "row" }, btn(p.id ? "Save" : "Save and check in 1", save, "main"), btn("Cancel", p.id ? () => openItem(p.id) : close)));
   };
+  if (!p.id && v.category === "water") v.rotate_days = 180;
   const save = async () => {
     for (const k in inputs) v[k] = inputs[k].value;
     const body = { category: v.category };
     for (const k of ["name", "brand", "size", "notes", "caliber"]) body[k] = v[k] ?? "";
     for (const k of ["servings", "kcal", "protein", "carbs", "fat", "gallons", "rounds", "shelf_days", "rotate_days", "min_qty"]) body[k] = v[k] === "" || v[k] == null ? null : Number(v[k]);
-    if (v.category !== "water") body.rotate_days = null;
     if (!body.name.trim()) throw new Error("Give the item a name");
     if (p.id) { await api("products/" + p.id, "PUT", body); toast("Saved"); return openItem(p.id); }
     const made = await api("products", "POST", { ...body, code });
@@ -320,9 +330,28 @@ async function linkCode(code, due_on) {
     }, "main"), btn("Cancel", close)));
 }
 
+// --- Shopping ----------------------------------------------------------------
+async function shopping() {
+  const s = await api("shopping");
+  const items = h("ul", { class: "list" }, s.items.map((p) => h("li", {}, h("button", { class: "item", onclick: guard(() => openItem(p.id)) },
+    h("span", {}, p.name, h("small", {}, [p.brand, p.size, `have ${num(p.have, 1)} of ${num(p.min_qty, 1)}`].filter(Boolean).join(" · "))), h("span", { class: "soon" }, `Buy ${num(p.need, 1)}`)))));
+  return [
+    s.goals.map((g) => h("div", { class: "panel" }, h("h2", {}, `${g.kind === "food" ? "Food" : "Water"} for ${num(g.goal_days)} days`),
+      h("p", {}, "You need ", h("b", { class: "soon" }, `${num(Math.ceil(g.short))} more ${g.unit}`), `. You have ${num(g.have_days, 1)} days now.`),
+      g.examples.length > 0 && h("p", { class: "dim" }, (g.examples.length > 1 ? "Any one of these would cover it: " : "That's about ") + g.examples.map((e) => `${num(e.count)} × ${e.name}`).join(", ") + "."))),
+    h("div", { class: "panel" }, h("h2", {}, "Below your minimum"), s.items.length ? items
+      : h("p", { class: "dim" }, "Nothing. To add items here, edit one and fill in \"Warn when fewer than\".")),
+    !s.has_goals && h("div", { class: "panel" }, h("p", { class: "dim" }, "Set a goal, such as 90 days of food, and this page works out what you still need.")),
+    h("div", { class: "row" }, (s.items.length > 0 || s.goals.length > 0) && [btn("Send to me", async () => { await api("shopping/send", "POST"); toast("Sent"); }, "main"), btn("Print", () => print())],
+      h("a", { class: "btn", href: "#settings" }, "Change goals")),
+  ];
+}
+
 // --- Settings ----------------------------------------------------------------
 async function settings() {
-  const [s, places, log] = await Promise.all([api("settings"), api("locations"), api("history")]);
+  const [s, places, log, bk] = await Promise.all([api("settings"), api("locations"), api("history"), api("backups")]);
+  const goalFood = h("input", { type: "number", min: 0, value: s.goal_food_days || "" }), goalWater = h("input", { type: "number", min: 0, value: s.goal_water_days || "" });
+  const pick = h("select", {}, bk.files.map((f) => h("option", { value: f.name }, `${f.modified}${f.name.includes("before-restore") ? " (before a restore)" : ""} · ${f.name}`)));
   const save = async (values) => { await api("settings", "PUT", values); toast("Saved"); await render(); };
   const groups = s.household.map((g) => ({ g, count: h("input", { type: "number", min: 0, value: g.count }), kcal: h("input", { type: "number", min: 0, step: 50, value: g.kcal }), label: h("input", { value: g.label }) }));
   const water = h("input", { type: "number", min: 0, step: "0.25", value: s.water_gal_per_person });
@@ -340,6 +369,15 @@ async function settings() {
       h("div", { class: "fields" }, field("Gallons of water a day, each", water)),
       h("div", { class: "row" }, btn("Save", () => save({ household: read(), water_gal_per_person: Number(water.value) }), "main"), btn("Add group", () => save({ household: [...read(), { label: "Teens", count: 1, kcal: 2000 }] })),
         groups.length > 1 && btn("Remove last group", () => save({ household: read().slice(0, -1) })))),
+    h("div", { class: "panel" }, h("h2", {}, "Goals"), h("div", { class: "fields" }, field("Days of food to store", goalFood), field("Days of water to store", goalWater)),
+      btn("Save", () => save({ goal_food_days: Number(goalFood.value), goal_water_days: Number(goalWater.value) }), "main")),
+    h("div", { class: "panel" }, h("h2", {}, "Backups"), h("p", { class: bk.error ? "bad" : "dim" }, bk.error || (bk.last ? `Last backup ${bk.last}. ` : "No backup yet. ") + "One is made every night."),
+      h("p", { class: "dim" }, "Backups leave out your Gmail and ntfy sign-ins, so they're safe to store on a shared drive."),
+      h("div", { class: "row" }, btn("Back up now", async () => { await api("backups", "POST"); toast("Backed up"); await render(); }, "main"), h("a", { class: "btn", href: "/api/backup" }, "Download a copy")),
+      bk.files.length > 0 && [h("div", { class: "fields" }, field("Go back to a backup", pick)), btn("Restore", async () => {
+        if (!confirm(`Replace the inventory and settings with ${pick.value}? The current inventory is backed up first.`)) return;
+        await api("backups/restore", "POST", { name: pick.value }); last = null; toast("Restored"); await render();
+      }, "danger")]),
     h("div", { class: "panel" }, h("h2", {}, "Warnings"), h("div", { class: "fields" }, field("Days before the date", days), field("Send at", time)),
       btn("Save", () => save({ alert_days: days.value.split(/[\s,]+/).filter(Boolean).map(Number), alert_time: time.value }), "main")),
     h("div", { class: "panel" }, h("h2", {}, "Gmail"), s.gmail_connected ? [h("p", {}, "Connected. Granary can send mail but can't read any."),
@@ -369,7 +407,7 @@ async function settings() {
 }
 
 // --- Navigation --------------------------------------------------------------
-const pages = { "#home": home, "#scan": scan, "#items": items, "#settings": settings };
+const pages = { "#home": home, "#scan": scan, "#items": items, "#shopping": shopping, "#settings": settings };
 let drawing = 0;
 async function render() {
   const mine = ++drawing, hash = pages[location.hash] ? location.hash : "#home";

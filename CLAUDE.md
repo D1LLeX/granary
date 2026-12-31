@@ -17,7 +17,9 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 | `app/inventory.py` | Check in/out, undo, totals |
 | `app/codes.py` | Barcode normalising; GS1 2D codes with expiration dates |
 | `app/lookup.py` | Open Food Facts and openFDA |
-| `app/alerts.py` | Gmail OAuth, ntfy, daily digest |
+| `app/alerts.py` | Gmail OAuth, ntfy, the warning digest |
+| `app/backups.py` | Nightly backups, pruning, restore |
+| `app/scheduler.py` | Runs the backup and the warnings once a day |
 | `app/db.py` | Schema and default settings |
 | `app/static/` | The screens |
 | `app/static/brand/`, `brand/` | Logo, icons and fonts the app serves; print versions and `build.py` |
@@ -32,7 +34,7 @@ GRANARY_DB=./dev.db uvicorn app.main:app --reload --port 8420
 - Never hold a database transaction open during a network call.
 - The security policy blocks inline styles and scripts, including `style=` inside SVG. Product names come from the internet: insert them as text (`h()` in `app.js`, `escape()` in Python).
 - Every non-GET request needs the `X-Granary: 1` header. This blocks other websites from changing the inventory.
-- Tokens are write-only through the API.
-- Schema changes need a migration keyed on `PRAGMA user_version` in `db.init()`.
+- Tokens are write-only through the API, and are stripped from backups. A new secret setting must be added to `SECRETS` in `backups.py`.
+- Schema changes need a migration keyed on `PRAGMA user_version` in `db.init()`, and a higher `SCHEMA_VERSION`. Restoring an old backup runs the same migration.
 - Brand: the lantern with a grain for a flame. Logo files come from `brand/build.py`; edit that, not the SVGs. Below about 32 px use `favicon.svg`. Lamp yellow `#ffc93c` is the only accent; green and orange are reserved for check in and check out. No military theme.
 - Measurements are US units (gallons).

@@ -48,12 +48,16 @@ CREATE TABLE IF NOT EXISTS notified (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
+SCHEMA_VERSION = 1  # bump with a migration in init() when the schema changes
+
 DEFAULTS = {
     "household": [
         {"label": "Adults", "count": 1, "kcal": 2000},
         {"label": "Young children", "count": 0, "kcal": 1000},
     ],
     "water_gal_per_person": 1.0,
+    "goal_food_days": 0,  # 0 = no goal
+    "goal_water_days": 0,
     "alert_days": [60, 30, 7, 0],
     "alert_time": "08:00",
     "online_lookup": True,
@@ -96,7 +100,7 @@ def init():
     c.executescript(SCHEMA)
     if c.execute("PRAGMA user_version").fetchone()[0] == 0:
         c.execute("INSERT OR IGNORE INTO locations(name) VALUES ('Storage room')")
-        c.execute("PRAGMA user_version=1")  # bump with a migration when the schema changes
+        c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     c.commit()
     c.close()
 
